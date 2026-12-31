@@ -3,6 +3,7 @@
 #define _UNICODE
 #include <windows.h>
 #include <winspool.h>
+#include <shellapi.h>
 #include <wctype.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -306,14 +307,62 @@ static int section_font(HDC dc, const char *family_utf8, int bold, double pt, in
     return 1;
 }
 
-static int draw_section(HDC dc, char **lines, int line_count, const char *font_name, int bold, double pt,
+static int draw_section(HDC dc, char **lines, int line_count, int qr_size, char **qr_rows, const char *font_name, int bold, double pt,
                         int border_on, double padding_in, double border_pt, int valign, int align,
                         int x0, int y0, int x1, int y1, int dx, int dy) {
-    if (line_count <= 0) return 1;
     int gapx = (int)llround(3.0 * dx / 72.0);
     int gapy = (int)llround(3.0 * dy / 72.0);
     int sx0 = x0 + gapx, sy0 = y0 + gapy, sx1 = x1 - gapx, sy1 = y1 - gapy;
     if (sx1 <= sx0 + 2 || sy1 <= sy0 + 2) return 1;
+    int penw0 = border_on ? (int)llround(border_pt * dy / 72.0) : 0;
+    if (border_on && penw0 < 1) penw0 = 1;
+    int padx0 = border_on ? (int)llround(padding_in * dx) + penw0 : 0;
+    int pady0 = border_on ? (int)llround(padding_in * dy) + penw0 : 0;
+    if (qr_size > 0) {
+        int avail_w = sx1 - sx0 - 2 * padx0;
+        int avail_h = sy1 - sy0 - 2 * pady0;
+        if (avail_w <= 0 || avail_h <= 0) return 1;
+        int total = qr_size + 8;
+        int side = avail_w < avail_h ? avail_w : avail_h;
+        int module = side / total;
+        if (module < 1) return 1;
+        int drawn = module * total;
+        int content_w = drawn + 2 * padx0;
+        int content_h = drawn + 2 * pady0;
+        int cx = align == 0 ? sx0 : align == 2 ? sx1 - content_w : sx0 + (sx1 - sx0 - content_w) / 2;
+        int cy = valign == 0 ? sy0 : valign == 2 ? sy1 - content_h : sy0 + (sy1 - sy0 - content_h) / 2;
+        if (cx < sx0) cx = sx0;
+        if (cy < sy0) cy = sy0;
+        if (border_on) {
+            HPEN pen = CreatePen(PS_SOLID, penw0, RGB(0, 0, 0));
+            HGDIOBJ oldpen = SelectObject(dc, pen);
+            HGDIOBJ oldbrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            Rectangle(dc, cx, cy, cx + content_w, cy + content_h);
+            SelectObject(dc, oldbrush);
+            SelectObject(dc, oldpen);
+            DeleteObject(pen);
+        }
+        HBRUSH br = CreateSolidBrush(RGB(0, 0, 0));
+        HGDIOBJ oldbr = SelectObject(dc, br);
+        int qx = cx + padx0, qy = cy + pady0;
+        for (int r = 0; r < qr_size; ++r) {
+            const char *row = qr_rows[r];
+            if (!row) continue;
+            for (int c = 0; c < qr_size; ++c) {
+                if (row[c] != '1') continue;
+                RECT rr;
+                rr.left = qx + (c + 4) * module;
+                rr.top = qy + (r + 4) * module;
+                rr.right = rr.left + module;
+                rr.bottom = rr.top + module;
+                FillRect(dc, &rr, br);
+            }
+        }
+        SelectObject(dc, oldbr);
+        DeleteObject(br);
+        return 1;
+    }
+    if (line_count <= 0) return 1;
     if (!section_font(dc, font_name, bold, pt, dy)) return 0;
     int line_h = (int)llround(pt * dy / 72.0 * 1.4);
     if (line_h < 1) line_h = 1;
@@ -587,6 +636,357 @@ int32_t blood_win_edit_text(const uint8_t *title, size_t tlen,
     return result;
 }
 
+typedef struct { int data_cw, ec_per_block, blocks1, data1, blocks2, data2; } QrSpecC;
+static const QrSpecC QR_VERSIONS[10] = {
+    { 16, 10, 1, 16, 0, 0 },
+    { 28, 16, 1, 28, 0, 0 },
+    { 44, 26, 1, 44, 0, 0 },
+    { 64, 18, 2, 32, 0, 0 },
+    { 86, 24, 2, 43, 0, 0 },
+    { 108, 16, 4, 27, 0, 0 },
+    { 124, 18, 4, 31, 0, 0 },
+    { 154, 22, 2, 38, 2, 39 },
+    { 182, 22, 3, 36, 2, 37 },
+    { 216, 26, 4, 43, 1, 44 }
+};
+static const int QR_ALIGN_POS[10][3] = {
+    { 0, 0, 0 }, { 6, 18, 0 }, { 6, 22, 0 }, { 6, 26, 0 }, { 6, 30, 0 },
+    { 6, 34, 0 }, { 6, 22, 38 }, { 6, 24, 42 }, { 6, 26, 46 }, { 6, 28, 50 }
+};
+static const int QR_ALIGN_N[10] = { 0, 2, 2, 2, 2, 2, 3, 3, 3, 3 };
+
+typedef struct {
+    int size;
+    uint8_t modules[57 * 57];
+    uint8_t is_function[57 * 57];
+} QrMatC;
+
+static void qr_set_function(QrMatC *m, int x, int y, int dark) {
+    if (x >= 0 && y >= 0 && x < m->size && y < m->size) {
+        int i = y * m->size + x;
+        m->modules[i] = dark ? 1 : 0;
+        m->is_function[i] = 1;
+    }
+}
+
+static void qr_push_bits(uint8_t *bits, int *n, uint32_t value, int count) {
+    for (int i = count - 1; i >= 0; --i) bits[(*n)++] = (uint8_t)((value >> i) & 1u);
+}
+
+static uint8_t qr_gf_mul(uint8_t a, uint8_t b) {
+    uint8_t r = 0;
+    while (b != 0) {
+        if (b & 1u) r ^= a;
+        int high = (a & 0x80u) != 0;
+        a = (uint8_t)(a << 1);
+        if (high) a ^= 0x1du;
+        b >>= 1;
+    }
+    return r;
+}
+
+static void qr_rs_generator(int degree, uint8_t *gen) {
+    gen[0] = 1;
+    int len = 1;
+    uint8_t root = 1;
+    uint8_t next[64];
+    for (int step = 0; step < degree; ++step) {
+        memset(next, 0, sizeof(next));
+        for (int i = 0; i < len; ++i) {
+            next[i] ^= gen[i];
+            next[i + 1] ^= qr_gf_mul(gen[i], root);
+        }
+        len++;
+        memcpy(gen, next, (size_t)len);
+        root = qr_gf_mul(root, 2);
+    }
+}
+
+static void qr_rs_remainder(const uint8_t *data, int len, const uint8_t *gen, int degree, uint8_t *rem) {
+    memset(rem, 0, (size_t)degree);
+    for (int k = 0; k < len; ++k) {
+        uint8_t factor = data[k] ^ rem[0];
+        for (int i = 0; i < degree - 1; ++i) rem[i] = rem[i + 1] ^ qr_gf_mul(gen[i + 1], factor);
+        rem[degree - 1] = qr_gf_mul(gen[degree], factor);
+    }
+}
+
+static void qr_draw_finder(QrMatC *m, int cx, int cy) {
+    for (int dy = -4; dy <= 4; ++dy) {
+        for (int dx = -4; dx <= 4; ++dx) {
+            int adx = dx < 0 ? -dx : dx;
+            int ady = dy < 0 ? -dy : dy;
+            int dist = adx > ady ? adx : ady;
+            qr_set_function(m, cx + dx, cy + dy, dist != 2 && dist != 4);
+        }
+    }
+}
+
+static void qr_draw_alignment(QrMatC *m, int cx, int cy) {
+    for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            int adx = dx < 0 ? -dx : dx;
+            int ady = dy < 0 ? -dy : dy;
+            qr_set_function(m, cx + dx, cy + dy, (adx > ady ? adx : ady) != 1);
+        }
+    }
+}
+
+static void qr_draw_format(QrMatC *m, uint32_t mask) {
+    uint32_t rem = mask;
+    for (int i = 0; i < 10; ++i) rem = (rem << 1) ^ ((rem >> 9) * 0x537u);
+    uint32_t bits = ((mask << 10) | rem) ^ 0x5412u;
+    int size = m->size;
+    for (uint32_t i = 0; i < 6; ++i) qr_set_function(m, 8, (int)i, (int)((bits >> i) & 1u));
+    qr_set_function(m, 8, 7, (int)((bits >> 6) & 1u));
+    qr_set_function(m, 8, 8, (int)((bits >> 7) & 1u));
+    qr_set_function(m, 7, 8, (int)((bits >> 8) & 1u));
+    for (uint32_t i = 9; i < 15; ++i) qr_set_function(m, 14 - (int)i, 8, (int)((bits >> i) & 1u));
+    for (uint32_t i = 0; i < 8; ++i) qr_set_function(m, size - 1 - (int)i, 8, (int)((bits >> i) & 1u));
+    for (uint32_t i = 8; i < 15; ++i) qr_set_function(m, 8, size - 15 + (int)i, (int)((bits >> i) & 1u));
+    qr_set_function(m, 8, size - 8, 1);
+}
+
+static void qr_draw_version(QrMatC *m, int version) {
+    if (version < 7) return;
+    uint32_t rem = (uint32_t)version;
+    for (int i = 0; i < 12; ++i) rem = (rem << 1) ^ ((rem >> 11) * 0x1f25u);
+    uint32_t bits = ((uint32_t)version << 12) | rem;
+    for (uint32_t i = 0; i < 18; ++i) {
+        int bit = (int)((bits >> i) & 1u);
+        int a = m->size - 11 + (int)(i % 3u);
+        int b = (int)(i / 3u);
+        qr_set_function(m, a, b, bit);
+        qr_set_function(m, b, a, bit);
+    }
+}
+
+static void qr_draw_codewords(QrMatC *m, const uint8_t *codewords, int cw_len) {
+    int size = m->size;
+    int total_bits = cw_len * 8;
+    int i = 0;
+    int right = size - 1;
+    while (right >= 1) {
+        if (right == 6) right = 5;
+        for (int vert = 0; vert < size; ++vert) {
+            for (int j = 0; j < 2; ++j) {
+                int x = right - j;
+                int upward = ((right + 1) & 2) == 0;
+                int y = upward ? size - 1 - vert : vert;
+                int idx = y * size + x;
+                if (!m->is_function[idx] && i < total_bits) {
+                    m->modules[idx] = (uint8_t)((codewords[i >> 3] >> (7 - (i & 7))) & 1);
+                    i++;
+                }
+            }
+        }
+        right -= 2;
+    }
+}
+
+static int qr_mask_bit(uint32_t mask, int x, int y) {
+    switch (mask) {
+    case 0: return (x + y) % 2 == 0;
+    case 1: return y % 2 == 0;
+    case 2: return x % 3 == 0;
+    case 3: return (x + y) % 3 == 0;
+    case 4: return (x / 3 + y / 2) % 2 == 0;
+    case 5: return (x * y) % 2 + (x * y) % 3 == 0;
+    case 6: return ((x * y) % 2 + (x * y) % 3) % 2 == 0;
+    default: return ((x + y) % 2 + (x * y) % 3) % 2 == 0;
+    }
+}
+
+static void qr_apply_mask(QrMatC *m, uint32_t mask) {
+    for (int y = 0; y < m->size; ++y) {
+        for (int x = 0; x < m->size; ++x) {
+            int i = y * m->size + x;
+            if (!m->is_function[i] && qr_mask_bit(mask, x, y)) m->modules[i] = (uint8_t)!m->modules[i];
+        }
+    }
+}
+
+static int qr_penalty(const QrMatC *m) {
+    int size = m->size;
+    int score = 0;
+    for (int y = 0; y < size; ++y) {
+        int run = 1;
+        for (int x = 1; x < size; ++x) {
+            if (m->modules[y * size + x] == m->modules[y * size + x - 1]) run++;
+            else {
+                if (run >= 5) score += 3 + (run - 5);
+                run = 1;
+            }
+        }
+        if (run >= 5) score += 3 + (run - 5);
+    }
+    for (int x = 0; x < size; ++x) {
+        int run = 1;
+        for (int y = 1; y < size; ++y) {
+            if (m->modules[y * size + x] == m->modules[(y - 1) * size + x]) run++;
+            else {
+                if (run >= 5) score += 3 + (run - 5);
+                run = 1;
+            }
+        }
+        if (run >= 5) score += 3 + (run - 5);
+    }
+    for (int y = 0; y < size - 1; ++y) {
+        for (int x = 0; x < size - 1; ++x) {
+            uint8_t c = m->modules[y * size + x];
+            if (c == m->modules[y * size + x + 1] && c == m->modules[(y + 1) * size + x] && c == m->modules[(y + 1) * size + x + 1]) score += 3;
+        }
+    }
+    static const uint8_t p1[11] = { 1,0,1,1,1,0,1,0,0,0,0 };
+    static const uint8_t p2[11] = { 0,0,0,0,1,0,1,1,1,0,1 };
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size - 10; ++x) {
+            int m1 = 1, m2 = 1;
+            for (int k = 0; k < 11; ++k) {
+                uint8_t v = m->modules[y * size + x + k];
+                if (v != p1[k]) m1 = 0;
+                if (v != p2[k]) m2 = 0;
+            }
+            if (m1) score += 40;
+            if (m2) score += 40;
+        }
+    }
+    for (int x = 0; x < size; ++x) {
+        for (int y = 0; y < size - 10; ++y) {
+            int m1 = 1, m2 = 1;
+            for (int k = 0; k < 11; ++k) {
+                uint8_t v = m->modules[(y + k) * size + x];
+                if (v != p1[k]) m1 = 0;
+                if (v != p2[k]) m2 = 0;
+            }
+            if (m1) score += 40;
+            if (m2) score += 40;
+        }
+    }
+    int dark = 0;
+    for (int i = 0; i < size * size; ++i) dark += m->modules[i] ? 1 : 0;
+    int percent = dark * 100 / (size * size);
+    int diff = percent - 50;
+    if (diff < 0) diff = -diff;
+    score += (diff / 5) * 10;
+    return score;
+}
+
+static int qr_encode_c(const uint8_t *data, size_t len, uint8_t *out, size_t cap) {
+    if (!data || len == 0 || len > 213 || !out) return -1;
+    int vi = -1;
+    for (int i = 0; i < 10; ++i) {
+        int count_bits = (i + 1 <= 9) ? 8 : 16;
+        if (4 + count_bits + (int)len * 8 <= QR_VERSIONS[i].data_cw * 8) { vi = i; break; }
+    }
+    if (vi < 0) return -1;
+    int version = vi + 1;
+    QrSpecC spec = QR_VERSIONS[vi];
+    int count_bits = version <= 9 ? 8 : 16;
+    int capacity_bits = spec.data_cw * 8;
+    uint8_t bits[2048];
+    int nb = 0;
+    qr_push_bits(bits, &nb, 0b0100, 4);
+    qr_push_bits(bits, &nb, (uint32_t)len, count_bits);
+    for (size_t i = 0; i < len; ++i) qr_push_bits(bits, &nb, data[i], 8);
+    int term = capacity_bits - nb;
+    if (term > 4) term = 4;
+    for (int i = 0; i < term; ++i) bits[nb++] = 0;
+    while (nb % 8 != 0) bits[nb++] = 0;
+    uint8_t data_cw[256];
+    int nd = 0;
+    for (int i = 0; i < nb; i += 8) {
+        uint8_t b = 0;
+        for (int j = 0; j < 8; ++j) if (bits[i + j]) b |= (uint8_t)(1u << (7 - j));
+        data_cw[nd++] = b;
+    }
+    uint8_t pad = 0xec;
+    while (nd < spec.data_cw) {
+        data_cw[nd++] = pad;
+        pad = pad == 0xec ? 0x11 : 0xec;
+    }
+    uint8_t gen[64];
+    qr_rs_generator(spec.ec_per_block, gen);
+    uint8_t blocks[5][64];
+    int blen[5];
+    uint8_t ecs[5][32];
+    int nbk = 0;
+    int offset = 0;
+    for (int i = 0; i < spec.blocks1; ++i) {
+        memcpy(blocks[nbk], data_cw + offset, (size_t)spec.data1);
+        blen[nbk] = spec.data1;
+        offset += spec.data1;
+        nbk++;
+    }
+    for (int i = 0; i < spec.blocks2; ++i) {
+        memcpy(blocks[nbk], data_cw + offset, (size_t)spec.data2);
+        blen[nbk] = spec.data2;
+        offset += spec.data2;
+        nbk++;
+    }
+    for (int i = 0; i < nbk; ++i) qr_rs_remainder(blocks[i], blen[i], gen, spec.ec_per_block, ecs[i]);
+    uint8_t codewords[512];
+    int nc = 0;
+    int max_data = 0;
+    for (int i = 0; i < nbk; ++i) if (blen[i] > max_data) max_data = blen[i];
+    for (int i = 0; i < max_data; ++i) {
+        for (int b = 0; b < nbk; ++b) if (i < blen[b]) codewords[nc++] = blocks[b][i];
+    }
+    for (int i = 0; i < spec.ec_per_block; ++i) {
+        for (int b = 0; b < nbk; ++b) codewords[nc++] = ecs[b][i];
+    }
+    QrMatC m;
+    memset(&m, 0, sizeof(m));
+    m.size = version * 4 + 17;
+    for (int i = 0; i < m.size; ++i) {
+        qr_set_function(&m, 6, i, i % 2 == 0);
+        qr_set_function(&m, i, 6, i % 2 == 0);
+    }
+    qr_draw_finder(&m, 3, 3);
+    qr_draw_finder(&m, m.size - 4, 3);
+    qr_draw_finder(&m, 3, m.size - 4);
+    int acount = QR_ALIGN_N[vi];
+    for (int i = 0; i < acount; ++i) {
+        for (int j = 0; j < acount; ++j) {
+            if ((i == 0 && j == 0) || (i == 0 && j == acount - 1) || (i == acount - 1 && j == 0)) continue;
+            qr_draw_alignment(&m, QR_ALIGN_POS[vi][i], QR_ALIGN_POS[vi][j]);
+        }
+    }
+    qr_draw_format(&m, 0);
+    qr_draw_version(&m, version);
+    qr_draw_codewords(&m, codewords, nc);
+    uint32_t best_mask = 0;
+    int best_score = 0x7fffffff;
+    for (uint32_t mask = 0; mask < 8; ++mask) {
+        QrMatC trial = m;
+        qr_apply_mask(&trial, mask);
+        qr_draw_format(&trial, mask);
+        int score = qr_penalty(&trial);
+        if (score < best_score) { best_score = score; best_mask = mask; }
+    }
+    qr_apply_mask(&m, best_mask);
+    qr_draw_format(&m, best_mask);
+    int size = m.size;
+    if ((size_t)(size * size) > cap) return -1;
+    for (int i = 0; i < size * size; ++i) out[i] = m.modules[i];
+    return size;
+}
+
+int32_t blood_win_qr_matrix(const uint8_t *text, size_t len, uint8_t *out, size_t cap) {
+    return qr_encode_c(text, len, out, cap);
+}
+
+int32_t blood_win_open_url(const uint8_t *url, size_t len) {
+    if (!url || len == 0 || len > 2047) return 0;
+    char s[2048];
+    memcpy(s, url, len);
+    s[len] = 0;
+    wchar_t w[2048];
+    if (!to_wide(s, w, 2048)) return 0;
+    HINSTANCE r = ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+    return ((INT_PTR)r > 32) ? 1 : 0;
+}
+
 int32_t blood_win_print_job(const uint8_t *spec, size_t len) {
     if (!spec || len < 10) return -1;
     char *copy = (char *)malloc(len + 1);
@@ -628,6 +1028,10 @@ int32_t blood_win_print_job(const uint8_t *spec, size_t len) {
     bold[0] = parse_i(next_line(&p, &rem));
     bold[1] = parse_i(next_line(&p, &rem));
     bold[2] = parse_i(next_line(&p, &rem));
+    int qr_flags[3];
+    qr_flags[0] = parse_i(next_line(&p, &rem));
+    qr_flags[1] = parse_i(next_line(&p, &rem));
+    qr_flags[2] = parse_i(next_line(&p, &rem));
     char *texts[3][64];
     int nlines[3] = {0, 0, 0};
     for (int i = 0; i < 3; ++i) {
@@ -638,6 +1042,18 @@ int32_t blood_win_print_job(const uint8_t *spec, size_t len) {
         for (int j = 0; j < n; ++j) {
             char *line = next_line(&p, &rem);
             texts[i][j] = line ? line : "";
+        }
+    }
+    int qr_size[3] = { 0, 0, 0 };
+    char *qr_rows[3][64];
+    for (int i = 0; i < 3; ++i) {
+        int sz = parse_i(next_line(&p, &rem));
+        if (qr_flags[i] && sz > 0 && sz <= 64) {
+            qr_size[i] = sz;
+            for (int r = 0; r < sz; ++r) {
+                char *row = next_line(&p, &rem);
+                qr_rows[i][r] = row ? row : "";
+            }
         }
     }
     if (!printer_utf8 || !*printer_utf8 || w_in <= 0.1 || h_in <= 0.1) { free(copy); return -1; }
@@ -658,13 +1074,10 @@ int32_t blood_win_print_job(const uint8_t *spec, size_t len) {
 
     int left_edge = (int)llround(m_left * dx);
     int right_edge = width - (int)llround(m_right * dx);
-    int top_edge = (int)llround(m_top * dy + voff * dy);
-    int bottom_edge = height - (int)llround(m_bot * dy - voff * dy);
-    if (top_edge < 0) top_edge = 0;
-    if (bottom_edge > height) bottom_edge = height;
-    if (left_edge < 0) left_edge = 0;
-    if (right_edge > width) right_edge = width;
-    if (right_edge <= left_edge + 4 || bottom_edge <= top_edge + 4) {
+    int shift = (int)llround(voff * dy);
+    int top_edge = (int)llround(m_top * dy) + shift;
+    int bottom_edge = height - (int)llround(m_bot * dy) + shift;
+    if (right_edge <= left_edge + 4 || height - (int)llround(m_bot * dy) <= (int)llround(m_top * dy) + 4) {
         DeleteDC(dc); free(dm); free(wname); free(copy); return -6;
     }
 
@@ -690,8 +1103,8 @@ int32_t blood_win_print_job(const uint8_t *spec, size_t len) {
         int y0 = top_edge + (int)llround(avail_h * cum);
         int y1 = top_edge + (int)llround(avail_h * (cum + wt));
         cum += wt;
-        if (nlines[i] <= 0) continue;
-        if (!draw_section(dc, texts[i], nlines[i], font_names[i] ? font_names[i] : "Segoe UI", bold[i], pts[i], border_on, padding_in,
+        if (nlines[i] <= 0 && qr_size[i] <= 0) continue;
+        if (!draw_section(dc, texts[i], nlines[i], qr_size[i], qr_rows[i], font_names[i] ? font_names[i] : "Segoe UI", bold[i], pts[i], border_on, padding_in,
                           border_pt, valign[i], align, left_edge, y0, right_edge, y1, dx, dy)) {
             ok = 0;
             break;

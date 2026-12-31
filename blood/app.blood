@@ -1,6 +1,11 @@
 namespace instantlabelprinter
 
 const APP_TITLE: str = "Instant Label Printer"
+const APP_VERSION: str = "2.2.1"
+const APP_AUTHOR: str = "designlook"
+const APP_YEAR: str = "2026"
+const GITHUB_URL: str = "https://github.com/designlook/Instant-Label-Printer-Rust-Blood"
+const DONATE_URL: str = "https://buymeacoffee.com/3ubdnxapag"
 const APP_SUBTITLE: str = "Blood edition · one native UI for macOS, Linux, Windows, and web"
 const SIZE_OPTIONS: [str; 5] = [
     "2.31 × 4.00 in  ·  30256 Shipping",
@@ -33,6 +38,8 @@ extern service WinPrint {
     fn list_papers(name: [u8], mut out: [u8]) -> u64 = "blood_win_list_papers"
     fn list_fonts(mut out: [u8]) -> u64 = "blood_win_list_fonts"
     fn edit_text(title: [u8], initial: [u8], mut out: [u8]) -> i32 = "blood_win_edit_text"
+    fn open_url(url: [u8]) -> i32 = "blood_win_open_url"
+    fn qr_matrix(text: [u8], mut out: [u8]) -> i32 = "blood_win_qr_matrix"
     fn print_job(spec: [u8]) -> i32 = "blood_win_print_job"
     fn metrics(name: [u8], w: f64, h: f64, orient: i32, mut out: [f64]) -> i32 = "blood_win_printer_metrics"
 }
@@ -58,6 +65,7 @@ enum Msg {
     ValignPick(u64, u64)
     FontPick(u64, u64)
     BoldToggle(u64)
+    QrToggle(u64)
     SizeStep(u64, i32)
     EditorDown(u64, f32, f32, u32, u64)
     EditorMove(u64, f32, f32)
@@ -67,6 +75,9 @@ enum Msg {
     EditorFocus(u64)
     EditorBlur(u64)
     NativeEdit(u64)
+    AboutOpen
+    AboutClose
+    AboutLink(u64)
     Print
     Export
     Reset
@@ -83,6 +94,8 @@ struct State {
     template_scroll: u64 = 0
     picker: u64 = 0
     picker_sec: u64 = 0
+    about_open: bool = false
+    open_url_pending: u64 = 99
     print_pending: bool = false
     printing: bool = false
     template: u64 = 0
@@ -100,6 +113,11 @@ struct State {
     valigns: [u64; 3] = [0, 1, 2]
     fonts: [u64; 3] = [0, 1, 0]
     font_bold: [bool; 3] = [true, false, false]
+    qr_flags: [bool; 3] = [false, false, false]
+    qr_sizes: [u64; 3] = [0, 0, 0]
+    qr_top: Vec<u8> = []
+    qr_body: Vec<u8> = []
+    qr_foot: Vec<u8> = []
     pts: [f32; 3] = [11.0, 16.0, 8.5]
     top_text: str = "Order #1042"
     body_text: str = "ACME SUPPLY CO.\n123 Main Street\nSpringfield, IL 62704"
@@ -285,15 +303,81 @@ fn section_wrapped(s: State, sec: u64) -> Vec<str> {
     wrap_text(text, section_max_chars(s, sec))
 }
 
-fn preview_section(s: State, mut v: ui.View<Msg>, i: u64, avail_h: f32, sc: f32) {
+fn preview_section(s: State, mut v: ui.View<Msg>, i: u64, avail_h: f32, sc: f32, content_w: f32) {
+    let desktop = std.os.target_os() != 3u8
     let weights = section_weights(s.template)
     if weights[i] <= 0.0 { return }
-    let lines = section_wrapped(s, i)
-    if lines.is_empty() { return }
     let gap = 3.0 * sc / 72.0
     let vl = s.valigns[i]
     let h_align = ui_align(s.alignment)
     let vjust = valign_justify(vl)
+    let bw = if s.border { std.num.clamp<f32>(num_or(s.border_s, 1.0), 0.1, 12.0) * sc / 72.0 } else { 0.0 }
+    let pad = if s.border { std.num.clamp<f32>(num_or(s.padding_s, 0.10), 0.0, 0.5) * sc + bw } else { 0.0 }
+    let black = col(17u8, 17u8, 17u8, 1.0)
+    let sec_box = ui.Box { h: .Fixed { pt: avail_h * weights[i] }, w: .Fill, pad: ui.Insets.all(gap), justify: vjust, align: h_align }
+    if s.qr_flags[i] && s.qr_sizes[i] > 0u64 {
+        let size = s.qr_sizes[i]
+        let mat: [u8] = match i {
+            0u64 => s.qr_top.view_of()
+            1u64 => s.qr_body.view_of()
+            _ => s.qr_foot.view_of()
+        }
+        let total = size + 8u64
+        let inner_w = std.num.max<f32>(content_w - 2.0 * gap - 2.0 * pad, 1.0)
+        let inner_h = std.num.max<f32>(avail_h * weights[i] - 2.0 * gap - 2.0 * pad, 1.0)
+        let side = std.num.min<f32>(inner_w, inner_h)
+        let module = (std.num.max<f32>(side, 0.0) / total.to_f32()).to_u64().to_f32()
+        if module < 1.0 { return }
+        let drawn = module * total.to_f32()
+        v.col("sec_${i}", sec_box) { mut v =>
+            let wrap_st = if s.border {
+                v.style(ui.Style { border_w: bw, border: .Some(black), bg: .Some(col(255u8, 255u8, 255u8, 1.0)), pad: ui.Insets.all(pad) })
+            } else {
+                v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+            }
+            let wrap_box = ui.Box { w: .Hug, h: .Hug, style: wrap_st }
+            v.col("content_${i}", wrap_box) { mut v =>
+                let origin_st = v.style(ui.Style { bg: .Some(col(255u8, 255u8, 255u8, 1.0)) })
+                let qr_box = ui.Box { w: .Fixed { pt: drawn }, h: .Fixed { pt: drawn }, style: origin_st, gap: 0.0, align: .Start, justify: .Start }
+                v.col("qr_${i}", qr_box) { mut v =>
+                    let dark_st = v.style(ui.Style { bg: .Some(col(0u8, 0u8, 0u8, 1.0)) })
+                    for rr in 0..total {
+                        v.row_ix(rr, ui.Box { w: .Fixed { pt: drawn }, h: .Fixed { pt: module }, gap: 0.0, align: .Start }, |mut v| {
+                            let in_y = rr >= 4u64 && rr < size + 4u64
+                            if !in_y {
+                                v.spacer("quiet", .Fixed { pt: drawn }, .Fixed { pt: module })
+                            } else {
+                                let my = rr - 4u64
+                                let c = 0u64
+                                while c < total {
+                                    let cc = if c >= 4u64 && c < size + 4u64 { c - 4u64 } else { 99u64 }
+                                    let dark = cc < size && mat[my * size + cc] != 0u8
+                                    let e = c + 1u64
+                                    while e < total {
+                                        let ec = if e >= 4u64 && e < size + 4u64 { e - 4u64 } else { 99u64 }
+                                        let ed = ec < size && mat[my * size + ec] != 0u8
+                                        if ed != dark { break }
+                                        e += 1u64
+                                    }
+                                    let rw = (e - c).to_f32() * module
+                                    if dark {
+                                        v.rect("dk_${c}", ui.Box { w: .Fixed { pt: rw }, h: .Fixed { pt: module }, style: dark_st })
+                                    } else {
+                                        v.spacer("lt_${c}", .Fixed { pt: rw }, .Fixed { pt: module })
+                                    }
+                                    c = e
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        if desktop { v.on_click(.NativeEdit(i)) }
+        return
+    }
+    let lines = section_wrapped(s, i)
+    if lines.is_empty() { return }
     let font_pt_prev = s.pts[i] * sc / 72.0
     let line_h = font_pt_prev * 1.4
     let face = section_face(s, i)
@@ -305,10 +389,6 @@ fn preview_section(s: State, mut v: ui.View<Msg>, i: u64, avail_h: f32, sc: f32)
         if mw > max_w { max_w = mw }
     }
     let max_w = std.num.max<f32>(max_w, 1.0)
-    let bw = if s.border { std.num.clamp<f32>(num_or(s.border_s, 1.0), 0.1, 12.0) * sc / 72.0 } else { 0.0 }
-    let pad = if s.border { std.num.clamp<f32>(num_or(s.padding_s, 0.10), 0.0, 0.5) * sc + bw } else { 0.0 }
-    let sec_box = ui.Box { h: .Fixed { pt: avail_h * weights[i] }, w: .Fill, pad: ui.Insets.all(gap), justify: vjust, align: h_align }
-    let black = col(17u8, 17u8, 17u8, 1.0)
     v.col("sec_${i}", sec_box) { mut v =>
         let wrap_st = if s.border {
             v.style(ui.Style {
@@ -334,7 +414,7 @@ fn preview_section(s: State, mut v: ui.View<Msg>, i: u64, avail_h: f32, sc: f32)
             }
         }
     }
-    if std.os.target_os() != 3u8 {
+    if desktop {
         v.on_click(.NativeEdit(i))
     }
 }
@@ -402,13 +482,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let ml = std.num.clamp<f32>(num_or(s.m_left_s, 0.0), 0.0, 5.0)
     let mr = std.num.clamp<f32>(num_or(s.m_right_s, 0.0), 0.0, 5.0)
     let voff = std.num.clamp<f32>(num_or(s.voff_s, 0.0), -1.0, 1.0)
-    let mt = std.num.max<f32>(mt0 + voff, 0.0)
-    let mb = std.num.max<f32>(mb0 - voff, 0.0)
-    let mt_prev = mt * sc
-    let mb_prev = mb * sc
+    let mt_prev = mt0 * sc
+    let mb_prev = mb0 * sc
     let ml_prev = ml * sc
     let mr_prev = mr * sc
     let content_h = std.num.max<f32>(pr_h_prev - mt_prev - mb_prev, 10.0)
+    let content_w = std.num.max<f32>(pr_w_prev - ml_prev - mr_prev, 10.0)
+    let content_left = offx_prev + ml_prev
+    let content_top = offy_prev + mt_prev + voff * sc
 
     v.stack("root", ui.Box { h: .Fill, w: .Fill, style: root_st }, |mut v| {
         v.col("content", ui.Box { h: .Fill, w: .Fill, gap: 10.0, style: content_st }, |mut v| {
@@ -417,6 +498,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.text("title", APP_TITLE, title_st)
                 })
                 v.space()
+                mini_btn(mut v, "about_btn", "About", .AboutOpen, 54.0)
             }
 
             v.row("body", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
@@ -442,21 +524,35 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                 shadow_blur: 16.0
                                 shadow_dy: 5.0
                                 shadow_alpha: 0.18
+                                clip_children: true
                             })
+                            let mask_st = v.style(ui.Style { bg: .Some(white) })
                             let page_box = ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, style: page_st }
-                            v.col("page", page_box) { mut v =>
-                                let inner_pad = ui.Insets {
-                                    left: offx_prev + ml_prev
-                                    top: offy_prev + mt_prev
-                                    right: std.num.max<f32>(page_w - offx_prev - pr_w_prev, 0.0) + mr_prev
-                                    bottom: std.num.max<f32>(page_h - offy_prev - pr_h_prev, 0.0) + mb_prev
-                                }
-                                let inner_box = ui.Box { h: .Fill, w: .Fill, pad: inner_pad, gap: 0.0 }
-                                v.col("print_area", inner_box) { mut v =>
-                                    for i in 0..3u64 {
-                                        preview_section(s, mut v, i, content_h, sc)
+                            v.stack("page", page_box) { mut v =>
+                                v.col("content_layer", ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, pad: ui.Insets { left: content_left, top: std.num.max<f32>(content_top, 0.0), right: 0.0, bottom: 0.0 }, gap: 0.0 }, |mut v| {
+                                    let inner_box = ui.Box { h: .Fixed { pt: content_h }, w: .Fixed { pt: content_w }, gap: 0.0 }
+                                    v.col("print_area", inner_box) { mut v =>
+                                        for i in 0..3u64 {
+                                            preview_section(s, mut v, i, content_h, sc, content_w)
+                                        }
                                     }
-                                }
+                                })
+                                v.col("mask_top_wrap", ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, pad: ui.Insets { left: 1.0, top: 1.0, right: 1.0, bottom: 0.0 } }, |mut v| {
+                                    v.rect("mask_top", ui.Box { w: .Fill, h: .Fixed { pt: std.num.max<f32>(offy_prev - 1.0, 0.0) }, style: mask_st })
+                                })
+                                v.col("mask_bot_wrap", ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, pad: ui.Insets { left: 1.0, top: offy_prev + pr_h_prev, right: 1.0, bottom: 1.0 } }, |mut v| {
+                                    v.rect("mask_bot", ui.Box { w: .Fill, h: .Fill, style: mask_st })
+                                })
+                                v.col("mask_l_wrap", ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, pad: ui.Insets { left: 1.0, top: offy_prev, right: 0.0, bottom: 0.0 } }, |mut v| {
+                                    v.row("mask_l_row", ui.Box { h: .Fixed { pt: pr_h_prev }, w: .Fixed { pt: page_w - 1.0 } }, |mut v| {
+                                        v.rect("mask_l", ui.Box { w: .Fixed { pt: std.num.max<f32>(offx_prev - 1.0, 0.0) }, h: .Fill, style: mask_st })
+                                    })
+                                })
+                                v.col("mask_r_wrap", ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, pad: ui.Insets { left: offx_prev + pr_w_prev, top: offy_prev, right: 1.0, bottom: 0.0 } }, |mut v| {
+                                    v.row("mask_r_row", ui.Box { h: .Fixed { pt: pr_h_prev }, w: .Fill }, |mut v| {
+                                        v.rect("mask_r", ui.Box { w: .Fill, h: .Fill, style: mask_st })
+                                    })
+                                })
                             }
                         }
                         v.col("preview_actions", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
@@ -510,6 +606,43 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                             }
                         }
                     })
+                })
+            })
+        }
+        if s.about_open {
+            let scrim_st = v.style(ui.Style { bg: .Some(col(0u8, 0u8, 0u8, 0.35)), overlay: true, blocks_input: true })
+            let dlg_st = v.style(ui.Style {
+                bg: .Some(white)
+                radius: 10.0
+                corners: .Rounded
+                border_w: 1.0
+                border: .Some(border)
+                pad: ui.Insets.all(20.0)
+                overlay: true
+                blocks_input: true
+            })
+            let link_st = v.style(ui.Style { color: .Some(accent), font: ui.Font.aligned(12.5, ui.FACE_REGULAR, ui.TextAlign.Left) })
+            v.col("about_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st, justify: .Center, align: .Center }, |mut v| {
+                v.col("about_dialog", ui.Box { w: .Fixed { pt: 620.0 }, h: .Fixed { pt: 330.0 }, style: dlg_st, gap: 6.0 }, |mut v| {
+                    v.row("about_head", ui.Box { h: .Hug, align: .Center }, |mut v| {
+                        v.text("about_title", "About Instant Label Printer", head_st)
+                        v.space()
+                        ui.kit.button(mut v, "about_close", "Close", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, .Light, .AboutClose)
+                    })
+                    v.text("about_name", APP_TITLE, title_st)
+                    v.text("about_version", "Version ${APP_VERSION}", label_st)
+                    v.text("about_author", "Author: ${APP_AUTHOR}", label_st)
+                    v.text("about_year", "© ${APP_YEAR} ${APP_AUTHOR}", label_st)
+                    v.text("about_desc", "Lightweight label and normal-printer app.", small_st)
+                    v.text("about_desc2", "Zero bloat. No ads. No tracking. Does not require internet.", small_st)
+                    v.col("about_github", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+                        v.text("about_github_txt", "GitHub: ${GITHUB_URL}", link_st)
+                    })
+                    v.on_click(.AboutLink(0u64))
+                    v.col("about_donate", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+                        v.text("about_donate_txt", "Donate: ${DONATE_URL}", link_st)
+                    })
+                    v.on_click(.AboutLink(1u64))
                 })
             })
         }
@@ -586,6 +719,17 @@ fn valign_btn(mut v: ui.View<Msg>, key: str, sec: u64, idx: u64, active: bool, s
             v.rect("b2", ui.Box { w: .Fixed { pt: size * 0.40 }, h: .Fixed { pt: 2.0 }, style: bar_st })
             v.rect("b3", ui.Box { w: .Fixed { pt: size * 0.40 }, h: .Fixed { pt: 2.0 }, style: bar_st })
         })
+    })
+}
+
+fn qr_btn(mut v: ui.View<Msg>, key: str, sec: u64, active: bool, size: f32) {
+    let st = icon_btn_style(mut v, active)
+    let fg = if active { col(220u8, 38u8, 38u8, 1.0) } else { col(24u8, 24u8, 27u8, 1.0) }
+    let q_st = v.style(ui.Style { color: .Some(fg), font: ui.Font.aligned(10.5, ui.FACE_BOLD, ui.TextAlign.Center) })
+    v.col(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st, justify: .Center, align: .Center }, |mut v| {
+        v.on_click(.QrToggle(sec))
+        v.describe_switch(active)
+        v.text_box("${key}_q", "QR", .Hug, .Hug, q_st)
     })
 }
 
@@ -831,6 +975,7 @@ fn section_group(mut v: ui.View<Msg>, s: State, sec: u64, label_st: ui.StyleId, 
             }
             v.button_box("font_btn_${sec}", font_name(s, sec), .Fixed { pt: 142.0 }, .Fixed { pt: 26.0 }, font_btn_st, .PickerOpen(3u64, sec))
             bold_btn(mut v, "bold_${sec}", sec, s.font_bold[sec], 24.0)
+            qr_btn(mut v, "qr_${sec}", sec, s.qr_flags[sec], 26.0)
             mini_btn(mut v, "szm_${sec}", "−", .SizeStep(sec, -1), 20.0)
             v.text_box("szv_${sec}", show_f(s.pts[sec]), .Fixed { pt: 26.0 }, .Fixed { pt: 24.0 }, num_st)
             mini_btn(mut v, "szp_${sec}", "+", .SizeStep(sec, 1), 20.0)
@@ -1008,6 +1153,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .PickerOpen(kind, sec) => {
             s.picker = kind
             s.picker_sec = sec
+            s.about_open = false
         }
         .PickerClose => s.picker = 0u64
         .PrinterPick(i) => {
@@ -1056,6 +1202,9 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .BoldToggle(sec) => {
             if sec < 3u64 { s.font_bold[sec] = !s.font_bold[sec] }
+        }
+        .QrToggle(sec) => {
+            if sec < 3u64 { s.qr_flags[sec] = !s.qr_flags[sec] }
         }
         .SizeStep(sec, delta) => {
             if sec < 3u64 {
@@ -1187,9 +1336,21 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if sec < 3u64 {
                 s.native_edit_pending = sec
                 s.picker = 0u64
+                s.about_open = false
                 s.focused_sec = 3u64
                 s.editor_dragging = false
             }
+        }
+        .AboutOpen => {
+            s.about_open = true
+            s.picker = 0u64
+            s.native_edit_pending = 99u64
+            s.focused_sec = 3u64
+            s.editor_dragging = false
+        }
+        .AboutClose => s.about_open = false
+        .AboutLink(which) => {
+            if which < 2u64 { s.open_url_pending = which }
         }
         .Print => {
             if !s.printers.is_empty() && !s.printing {
@@ -1225,6 +1386,11 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             s.voff_s = d.voff_s
             s.valigns = d.valigns
             s.font_bold = d.font_bold
+            s.qr_flags = [false, false, false]
+            s.qr_sizes = [0, 0, 0]
+            s.qr_top = []
+            s.qr_body = []
+            s.qr_foot = []
             s.pts = d.pts
             let fi = 0u64
             let bi = 0u64
@@ -1238,6 +1404,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             s.foot_text = d.foot_text
             s.focused_sec = 3u64
             s.native_edit_pending = 99u64
+            s.about_open = false
+            s.open_url_pending = 99u64
             s.editor_dragging = false
             s.click_run = 0u32
             s.last_click_time = 0u64
@@ -1311,6 +1479,49 @@ fn section_svg(lines: Vec<str>, border_on: bool, padding_in: f32, border_pt: f32
     "<foreignObject x=\"${show_f(cx)}\" y=\"${show_f(cy)}\" width=\"${show_f(box_w)}\" height=\"${show_f(box_h)}\"><div xmlns=\"http://www.w3.org/1999/xhtml\" style=\"${style}\">${content}</div></foreignObject>"
 }
 
+fn qr_svg(s: State, i: u64, x: f32, y: f32, w: f32, h: f32) -> str {
+    let size = s.qr_sizes[i]
+    if size == 0u64 { return "" }
+    let mat: [u8] = match i {
+        0u64 => s.qr_top.view_of()
+        1u64 => s.qr_body.view_of()
+        _ => s.qr_foot.view_of()
+    }
+    let total = size + 8u64
+    let gap = 3.0 * (100.0 / 72.0)
+    let sx = x + gap
+    let sy = y + gap
+    let sw = std.num.max<f32>(w - 2.0 * gap, 1.0)
+    let sh = std.num.max<f32>(h - 2.0 * gap, 1.0)
+    let bw = if s.border { std.num.clamp<f32>(num_or(s.border_s, 1.0), 0.1, 12.0) * (100.0 / 72.0) } else { 0.0 }
+    let pad = if s.border { std.num.clamp<f32>(num_or(s.padding_s, 0.10), 0.0, 0.5) * 100.0 + bw } else { 0.0 }
+    let avail_w = std.num.max<f32>(sw - 2.0 * pad, 1.0)
+    let avail_h = std.num.max<f32>(sh - 2.0 * pad, 1.0)
+    let side = std.num.min<f32>(avail_w, avail_h)
+    let module = std.num.max<f32>(side / total.to_f32(), 0.01)
+    let drawn = module * total.to_f32()
+    let content_w = drawn + 2.0 * pad
+    let content_h = drawn + 2.0 * pad
+    let cx = if s.alignment == 0u64 { sx } else if s.alignment == 2u64 { sx + sw - content_w } else { sx + (sw - content_w) * 0.5 }
+    let cy = if s.valigns[i] == 0u64 { sy } else if s.valigns[i] == 2u64 { sy + sh - content_h } else { sy + (sh - content_h) * 0.5 }
+    let cx2 = std.num.max<f32>(cx, sx)
+    let cy2 = std.num.max<f32>(cy, sy)
+    let out = ""
+    if s.border {
+        out.push("<rect x=\"${show_f(cx2)}\" y=\"${show_f(cy2)}\" width=\"${show_f(content_w)}\" height=\"${show_f(content_h)}\" fill=\"#ffffff\" stroke=\"#111111\" stroke-width=\"${show_f(bw)}\"/>")
+    }
+    let qx = cx2 + pad
+    let qy = cy2 + pad
+    for r in 0..size {
+        for c in 0..size {
+            if mat[r * size + c] != 0u8 {
+                out.push("<rect x=\"${show_f(qx + (c + 4u64).to_f32() * module)}\" y=\"${show_f(qy + (r + 4u64).to_f32() * module)}\" width=\"${show_f(module * 1.02)}\" height=\"${show_f(module * 1.02)}\" fill=\"#000000\"/>")
+            }
+        }
+    }
+    out
+}
+
 fn label_svg(s: State) -> str {
     let (w0, h0) = size_inches(s)
     let (fw, fh) = if s.orientation == 1u64 { (h0, w0) } else { (w0, h0) }
@@ -1332,27 +1543,30 @@ fn label_svg(s: State) -> str {
     let ml = std.num.clamp<f32>(num_or(s.m_left_s, 0.0), 0.0, 5.0) * unit
     let mr = std.num.clamp<f32>(num_or(s.m_right_s, 0.0), 0.0, 5.0) * unit
     let voff = std.num.clamp<f32>(num_or(s.voff_s, 0.0), -1.0, 1.0) * unit
-    let mt = std.num.max<f32>(mt0 + voff, 0.0)
-    let mb = std.num.max<f32>(mb0 - voff, 0.0)
-    let avail_h = std.num.max<f32>(prh_u - mt - mb, 1.0)
+    let avail_h = std.num.max<f32>(prh_u - mt0 - mb0, 1.0)
     let box_w = std.num.max<f32>(prw_u - ml - mr, 1.0)
     let weights = section_weights(s.template)
-    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${show_f(phys_w)}in\" height=\"${show_f(phys_h)}in\" viewBox=\"0 0 ${show_f(W)} ${show_f(H)}\"><rect x=\"0\" y=\"0\" width=\"${show_f(W)}\" height=\"${show_f(H)}\" fill=\"#ffffff\"/>"
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${show_f(phys_w)}in\" height=\"${show_f(phys_h)}in\" viewBox=\"0 0 ${show_f(W)} ${show_f(H)}\"><defs><clipPath id=\"printable\"><rect x=\"${show_f(offx)}\" y=\"${show_f(offy)}\" width=\"${show_f(prw_u)}\" height=\"${show_f(prh_u)}\"/></clipPath></defs><rect x=\"0\" y=\"0\" width=\"${show_f(W)}\" height=\"${show_f(H)}\" fill=\"#ffffff\"/><g clip-path=\"url(#printable)\">"
     let cum = 0.0
     for i in 0..3u64 {
         let wt = weights[i]
         if wt > 0.0 {
-            let y = offy + mt + avail_h * cum
+            let y = offy + mt0 + voff + avail_h * cum
             let sh = avail_h * wt
-            let lines = section_wrapped(s, i)
-            if !lines.is_empty() {
-                let sec = section_svg(lines, s.border, num_or(s.padding_s, 0.10), num_or(s.border_s, 1.0), s.valigns[i], s.alignment, offx + ml, y, box_w, sh, s.pts[i], svg_family(s, i), svg_weight(s, i))
+            if s.qr_flags[i] && s.qr_sizes[i] > 0u64 {
+                let sec = qr_svg(s, i, offx + ml, y, box_w, sh)
                 out.push(sec)
+            } else {
+                let lines = section_wrapped(s, i)
+                if !lines.is_empty() {
+                    let sec = section_svg(lines, s.border, num_or(s.padding_s, 0.10), num_or(s.border_s, 1.0), s.valigns[i], s.alignment, offx + ml, y, box_w, sh, s.pts[i], svg_family(s, i), svg_weight(s, i))
+                    out.push(sec)
+                }
             }
             cum += wt
         }
     }
-    out.push("</svg>")
+    out.push("</g></svg>")
     out
 }
 
@@ -1415,11 +1629,34 @@ fn label_job_spec(s: State) -> str {
     out.push(if s.font_bold[0] { "1" } else { "0" }); out.push("\n")
     out.push(if s.font_bold[1] { "1" } else { "0" }); out.push("\n")
     out.push(if s.font_bold[2] { "1" } else { "0" }); out.push("\n")
+    out.push(if s.qr_flags[0] { "1" } else { "0" }); out.push("\n")
+    out.push(if s.qr_flags[1] { "1" } else { "0" }); out.push("\n")
+    out.push(if s.qr_flags[2] { "1" } else { "0" }); out.push("\n")
     for sec in 0..3u64 {
         let lines = section_wrapped(s, sec)
         out.push("${lines.len()}"); out.push("\n")
         for j in 0..lines.len() {
             out.push(lines[j].clone()); out.push("\n")
+        }
+    }
+    for sec in 0..3u64 {
+        if s.qr_flags[sec] && s.qr_sizes[sec] > 0u64 {
+            let size = s.qr_sizes[sec]
+            let mat: [u8] = match sec {
+                0u64 => s.qr_top.view_of()
+                1u64 => s.qr_body.view_of()
+                _ => s.qr_foot.view_of()
+            }
+            out.push("${size}"); out.push("\n")
+            for r in 0..size {
+                let row = ""
+                for c in 0..size {
+                    row.push(if mat[r * size + c] != 0u8 { "1" } else { "0" })
+                }
+                out.push(row); out.push("\n")
+            }
+        } else {
+            out.push("0"); out.push("\n")
         }
     }
     out
@@ -1521,6 +1758,51 @@ fn apply_fonts(mut sh: ui.Window, s: State) needs { ui.WindowHost } {
     }
 }
 
+fn compute_qr(text: str) -> (u64, Vec<u8>) needs { WinPrint } {
+    let trimmed = text.trim().clone()
+    if trimmed.is_empty() { return (0u64, Vec.new<u8>()) }
+    let bytes = std.bytes.of_str(trimmed)
+    let cap = 4096u64
+    let buf = std.buf.filled<u8>(cap, 0u8)
+    let n = {
+        let out = std.buf.slice_u8_mut(mut buf, 0u64, cap)
+        WinPrint.qr_matrix(bytes.view_of(), mut out)
+    }
+    if n <= 0i32 { return (0u64, Vec.new<u8>()) }
+    let sz = n.to_u64()
+    let nn = sz * sz
+    let v = Vec.new<u8>()
+    for j in 0..nn { v.push(std.buf.get(buf, j)) }
+    (sz, v)
+}
+
+fn refresh_qr(mut s: State) needs { WinPrint } {
+    if s.qr_flags[0] {
+        let (sz, mat) = compute_qr(section_text(s, 0u64))
+        s.qr_sizes[0] = sz
+        s.qr_top = mat
+    } else {
+        s.qr_sizes[0] = 0u64
+        s.qr_top = []
+    }
+    if s.qr_flags[1] {
+        let (sz, mat) = compute_qr(section_text(s, 1u64))
+        s.qr_sizes[1] = sz
+        s.qr_body = mat
+    } else {
+        s.qr_sizes[1] = 0u64
+        s.qr_body = []
+    }
+    if s.qr_flags[2] {
+        let (sz, mat) = compute_qr(section_text(s, 2u64))
+        s.qr_sizes[2] = sz
+        s.qr_foot = mat
+    } else {
+        s.qr_sizes[2] = 0u64
+        s.qr_foot = []
+    }
+}
+
 fn refresh_metrics(mut s: State) needs { WinPrint } {
     if s.printers.is_empty() || s.printer_ix >= s.printers.len() {
         s.metrics_valid = false
@@ -1576,11 +1858,14 @@ fn desktop_main() -> u8 needs { ui.WindowHost, std.sys.Fs, WinPrint } {
         load_sizes(mut state)
     }
     apply_fonts(mut sh, state)
+    refresh_qr(mut state)
     refresh_metrics(mut state)
     let last_printer = state.printer_ix
     let last_size = state.size_ix
     let last_orient = state.orientation
     let last_fonts = [font_name(state, 0u64), font_name(state, 1u64), font_name(state, 2u64)]
+    let last_qr_flags = state.qr_flags
+    let last_qr_texts = [section_text(state, 0u64), section_text(state, 1u64), section_text(state, 2u64)]
     let last_bold = state.font_bold
     let ev = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     w.invalidate()
@@ -1592,6 +1877,14 @@ fn desktop_main() -> u8 needs { ui.WindowHost, std.sys.Fs, WinPrint } {
     while open {
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
         open = sh.poll_inputs_with(16u64, mut into, mut w, mut state, outline, draw, on)
+        let cur_qr_texts = [section_text(state, 0u64), section_text(state, 1u64), section_text(state, 2u64)]
+        if state.qr_flags[0] != last_qr_flags[0] || state.qr_flags[1] != last_qr_flags[1] || state.qr_flags[2] != last_qr_flags[2]
+            || cur_qr_texts[0] != last_qr_texts[0] || cur_qr_texts[1] != last_qr_texts[1] || cur_qr_texts[2] != last_qr_texts[2] {
+            refresh_qr(mut state)
+            last_qr_flags = state.qr_flags
+            last_qr_texts = cur_qr_texts
+            w.invalidate()
+        }
         if state.native_edit_pending < 3u64 {
             let sec = state.native_edit_pending
             state.native_edit_pending = 99u64
@@ -1613,6 +1906,13 @@ fn desktop_main() -> u8 needs { ui.WindowHost, std.sys.Fs, WinPrint } {
                 state.focused_sec = 3u64
                 w.invalidate()
             }
+        }
+        if state.open_url_pending < 2u64 {
+            let which = state.open_url_pending
+            state.open_url_pending = 99u64
+            let url = if which == 0u64 { GITHUB_URL } else { DONATE_URL }
+            let url_bytes = std.bytes.of_str(url)
+            let _ = WinPrint.open_url(url_bytes.view_of())
         }
         if state.printer_ix != last_printer {
             load_sizes(mut state)

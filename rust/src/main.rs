@@ -108,6 +108,7 @@ extern "system" {
     fn DispatchMessageW(msg: *const Msg) -> isize;
     fn IsDialogMessageW(w: H, msg: *mut Msg) -> i32;
     fn LoadCursorW(inst: H, name: *const u16) -> H;
+    fn LoadIconW(inst: H, name: *const u16) -> H;
     fn SendMessageW(w: H, m: u32, a: usize, b: isize) -> isize;
     fn MoveWindow(w: H, x: i32, y: i32, width: i32, height: i32, repaint: i32) -> i32;
     fn GetWindowTextLengthW(w: H) -> i32;
@@ -342,7 +343,7 @@ fn main() {
             cls_extra: 0,
             wnd_extra: 0,
             instance,
-            icon: null_mut(),
+            icon: LoadIconW(instance, 1 as *const u16),
             cursor: LoadCursorW(null_mut(), 32512 as *const u16),
             background: 6 as H,
             menu: null_mut(),
