@@ -1,0 +1,1680 @@
+namespace instantlabelprinter
+
+const APP_TITLE: str = "Instant Label Printer"
+const APP_SUBTITLE: str = "Blood edition · one native UI for macOS, Linux, Windows, and web"
+const SIZE_OPTIONS: [str; 5] = [
+    "2.31 × 4.00 in  ·  30256 Shipping",
+    "2.13 × 3.97 in  ·  30323 Shipping",
+    "1.09 × 3.50 in  ·  30252 Address",
+    "2.31 × 4.00 in  ·  30857 Badge",
+    "8.50 × 11.00 in  ·  Letter page",
+]
+const TEMPLATE_OPTIONS: [str; 5] = [
+    "Thirds  ·  1/3 / 1/3 / 1/3",
+    "Quarter / half / quarter",
+    "Half / quarter / quarter",
+    "Single body  ·  full label",
+    "Top / footer  ·  1/2 / 1/2",
+]
+const TEMPLATE_CAPTIONS: [str; 5] = ["Thirds", "Quarter", "Half", "Body", "Top / footer"]
+const SECTION_NAMES: [str; 3] = ["Top", "Body", "Footer"]
+const ALIGN_OPTIONS: [str; 3] = ["Left", "Center", "Right"]
+const VALIGN_OPTIONS: [str; 3] = ["Top", "Middle", "Bottom"]
+const ORIENT_OPTIONS: [str; 2] = ["Portrait", "Landscape"]
+const FONT_FALLBACK: [str; 10] = ["Segoe UI", "Segoe UI Semibold", "Arial", "Georgia", "Consolas", "Times New Roman", "Courier New", "Verdana", "Tahoma", "Calibri"]
+const WEB_PRINTER_OPTIONS: [str; 1] = ["Web preview · no printer"]
+
+extern service WinPrint {
+    fn list_printers(mut out: [u8]) -> u64 = "blood_win_list_printers"
+    fn list_papers(name: [u8], mut out: [u8]) -> u64 = "blood_win_list_papers"
+    fn list_fonts(mut out: [u8]) -> u64 = "blood_win_list_fonts"
+    fn edit_text(title: [u8], initial: [u8], mut out: [u8]) -> i32 = "blood_win_edit_text"
+    fn print_job(spec: [u8]) -> i32 = "blood_win_print_job"
+    fn metrics(name: [u8], w: f64, h: f64, orient: i32, mut out: [f64]) -> i32 = "blood_win_printer_metrics"
+}
+
+enum Msg {
+    PickerOpen(u64, u64)
+    PickerClose
+    PrinterPick(u64)
+    SizePick(u64)
+    TemplatePick(u64)
+    TemplateScroll(i32)
+    SectionToggle(u64)
+    OrientPick(u64)
+    AlignPick(u64)
+    BorderToggle
+    PaddingSet(str)
+    BorderSet(str)
+    MTokSet(str)
+    MBotSet(str)
+    MLeftSet(str)
+    MRightSet(str)
+    VOffsetSet(str)
+    ValignPick(u64, u64)
+    FontPick(u64, u64)
+    BoldToggle(u64)
+    SizeStep(u64, i32)
+    EditorDown(u64, f32, f32, u32, u64)
+    EditorMove(u64, f32, f32)
+    EditorUp(u64)
+    EditorKey(u64, ui.KeyIn, ui.Mods)
+    EditorText(u64, str)
+    EditorFocus(u64)
+    EditorBlur(u64)
+    NativeEdit(u64)
+    Print
+    Export
+    Reset
+}
+
+struct State {
+    printers: Vec<str> = []
+    printer_ix: u64 = 0
+    size_names: Vec<str> = []
+    size_ws: Vec<f32> = []
+    size_hs: Vec<f32> = []
+    size_ix: u64 = 0
+    font_list: Vec<str> = []
+    template_scroll: u64 = 0
+    picker: u64 = 0
+    picker_sec: u64 = 0
+    print_pending: bool = false
+    printing: bool = false
+    template: u64 = 0
+    collapsed: [bool; 3] = [false, false, false]
+    orientation: u64 = 0
+    alignment: u64 = 1
+    border: bool = true
+    padding_s: str = "0.10"
+    border_s: str = "1"
+    m_top_s: str = "0"
+    m_bot_s: str = "0"
+    m_left_s: str = "0"
+    m_right_s: str = "0"
+    voff_s: str = "0"
+    valigns: [u64; 3] = [0, 1, 2]
+    fonts: [u64; 3] = [0, 1, 0]
+    font_bold: [bool; 3] = [true, false, false]
+    pts: [f32; 3] = [11.0, 16.0, 8.5]
+    top_text: str = "Order #1042"
+    body_text: str = "ACME SUPPLY CO.\n123 Main Street\nSpringfield, IL 62704"
+    foot_text: str = "Qty 3 - Shipping"
+    focused_sec: u64 = 3
+    native_edit_pending: u64 = 99
+    editor_dragging: bool = false
+    last_click_sec: u64 = 3
+    last_click_time: u64 = 0
+    last_click_x: f32 = 0.0
+    last_click_y: f32 = 0.0
+    click_run: u32 = 0
+    sel_anchor: [u64; 3] = [0, 0, 0]
+    sel_caret: [u64; 3] = [0, 0, 0]
+    status: str = "Ready · choose a printer, edit text, and print live."
+    export_pending: bool = false
+    phys_w_in: f32 = 0.0
+    phys_h_in: f32 = 0.0
+    pr_x_in: f32 = 0.0
+    pr_y_in: f32 = 0.0
+    pr_w_in: f32 = 0.0
+    pr_h_in: f32 = 0.0
+    metrics_valid: bool = false
+}
+
+pub fn initial_state() -> State {
+    let s = State {}
+    s.size_names.push(SIZE_OPTIONS[0].clone()); s.size_ws.push(2.31); s.size_hs.push(4.00)
+    s.size_names.push(SIZE_OPTIONS[1].clone()); s.size_ws.push(2.13); s.size_hs.push(3.97)
+    s.size_names.push(SIZE_OPTIONS[2].clone()); s.size_ws.push(1.09); s.size_hs.push(3.50)
+    s.size_names.push(SIZE_OPTIONS[3].clone()); s.size_ws.push(2.31); s.size_hs.push(4.00)
+    s.size_names.push(SIZE_OPTIONS[4].clone()); s.size_ws.push(8.50); s.size_hs.push(11.00)
+    for name in FONT_FALLBACK { s.font_list.push(name.clone()) }
+    s
+}
+
+fn col(r: u8, g: u8, b: u8, a: f32) -> ui.Color {
+    ui.Color.srgb(r, g, b, a)
+}
+
+fn size_inches(s: State) -> (f32, f32) {
+    let ix = s.size_ix
+    if ix < s.size_ws.len() && ix < s.size_hs.len() {
+        (s.size_ws[ix], s.size_hs[ix])
+    } else {
+        let w: f32 = match ix {
+            1u64 => 2.13
+            2u64 => 1.09
+            3u64 => 2.31
+            4u64 => 8.50
+            _ => 2.31
+        }
+        let h: f32 = match ix {
+            1u64 => 3.97
+            2u64 => 3.50
+            3u64 => 4.00
+            4u64 => 11.00
+            _ => 4.00
+        }
+        (w, h)
+    }
+}
+
+fn size_label(s: State) -> str {
+    if s.size_ix < s.size_names.len() { s.size_names[s.size_ix].clone() } else { "" }
+}
+
+fn font_name(s: State, sec: u64) -> str {
+    let ix = s.fonts[sec]
+    if ix < s.font_list.len() { s.font_list[ix].clone() } else if s.font_list.len() > 0u64 { s.font_list[0u64].clone() } else { "Segoe UI" }
+}
+
+fn num_or(s: str, fallback: f32) -> f32 {
+    (std.num.parse_f64(s) ?? fallback.to_f64()).to_f32()
+}
+
+fn section_weights(template: u64) -> [f32; 3] {
+    match template {
+        1u64 => [0.25, 0.50, 0.25]
+        2u64 => [0.50, 0.25, 0.25]
+        3u64 => [0.0, 1.0, 0.0]
+        4u64 => [0.50, 0.0, 0.50]
+        _ => [0.3333, 0.3333, 0.3333]
+    }
+}
+
+fn uses_section(template: u64, i: u64) -> bool {
+    let w = section_weights(template)
+    w[i] > 0.0
+}
+
+fn ui_align(al: u64) -> ui.Align {
+    match al {
+        0u64 => ui.Align.Start
+        2u64 => ui.Align.End
+        _ => ui.Align.Center
+    }
+}
+
+fn text_align(al: u64) -> ui.TextAlign {
+    match al {
+        0u64 => ui.TextAlign.Left
+        2u64 => ui.TextAlign.Right
+        _ => ui.TextAlign.Center
+    }
+}
+
+fn valign_justify(vl: u64) -> ui.Justify {
+    match vl {
+        0u64 => ui.Justify.Start
+        2u64 => ui.Justify.End
+        _ => ui.Justify.Center
+    }
+}
+
+fn section_face(s: State, sec: u64) -> u8 {
+    let _ = s.fonts[sec]
+    ui.FACE_USER + sec.to_u8()
+}
+
+fn joined_lines(lines: [str]) -> str {
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0u64 { out.push("\n") }
+        out.push(lines[i].clone())
+    }
+    out
+}
+
+fn section_text(s: State, sec: u64) -> str {
+    match sec {
+        0u64 => s.top_text.clone()
+        1u64 => s.body_text.clone()
+        _ => s.foot_text.clone()
+    }
+}
+
+fn wrap_text(text: str, cap: u64) -> Vec<str> {
+    let limit = std.num.max<u64>(cap, 4u64)
+    let lines = Vec.new<str>()
+    for para in text.split("\n") {
+        let line = ""
+        for word in para.split(" ") {
+            if word.is_empty() { continue }
+            if line.is_empty() {
+                line.push(word.clone())
+            } else if line.len() + 1u64 + word.len() > limit {
+                lines.push(line)
+                line = word.clone()
+            } else {
+                line.push(" ")
+                line.push(word.clone())
+            }
+        }
+        lines.push(line)
+    }
+    lines
+}
+
+fn section_max_chars(s: State, sec: u64) -> u64 {
+    let (w0, h0) = size_inches(s)
+    let (fw, fh) = if s.orientation == 1u64 { (h0, w0) } else { (w0, h0) }
+    let prw = if s.metrics_valid && s.pr_w_in > 0.0 { s.pr_w_in } else { fw }
+    let ml = std.num.clamp<f32>(num_or(s.m_left_s, 0.0), 0.0, 5.0)
+    let mr = std.num.clamp<f32>(num_or(s.m_right_s, 0.0), 0.0, 5.0)
+    let border_on = s.border && !section_text(s, sec).trim().is_empty()
+    let pad_in = std.num.clamp<f32>(num_or(s.padding_s, 0.10), 0.0, 0.5)
+    let b_pt = std.num.clamp<f32>(num_or(s.border_s, 1.0), 0.1, 12.0)
+    let gap_in = 6.0 / 72.0
+    let extra = if border_on { 2.0 * (pad_in + b_pt / 72.0) } else { 0.0 }
+    let text_w = std.num.max<f32>(prw - ml - mr - gap_in - extra, 0.25)
+    let avg = std.num.max<f32>(s.pts[sec] * 0.48, 1.0)
+    std.num.clamp<f32>(text_w * 72.0 / avg, 4.0, 120.0).to_u64()
+}
+
+fn section_wrapped(s: State, sec: u64) -> Vec<str> {
+    let text = section_text(s, sec)
+    if text.trim().is_empty() { return Vec.new<str>() }
+    wrap_text(text, section_max_chars(s, sec))
+}
+
+fn preview_section(s: State, mut v: ui.View<Msg>, i: u64, avail_h: f32, sc: f32) {
+    let weights = section_weights(s.template)
+    if weights[i] <= 0.0 { return }
+    let lines = section_wrapped(s, i)
+    if lines.is_empty() { return }
+    let gap = 3.0 * sc / 72.0
+    let vl = s.valigns[i]
+    let h_align = ui_align(s.alignment)
+    let vjust = valign_justify(vl)
+    let font_pt_prev = s.pts[i] * sc / 72.0
+    let line_h = font_pt_prev * 1.4
+    let face = section_face(s, i)
+    let ta = text_align(s.alignment)
+    let font_aligned = ui.Font.aligned(std.num.clamp<f32>(font_pt_prev, 4.0, 96.0), face, ta)
+    let max_w = 0.0
+    for j in 0..lines.len() {
+        let mw = v.measure_text(lines[j].clone(), font_aligned)
+        if mw > max_w { max_w = mw }
+    }
+    let max_w = std.num.max<f32>(max_w, 1.0)
+    let bw = if s.border { std.num.clamp<f32>(num_or(s.border_s, 1.0), 0.1, 12.0) * sc / 72.0 } else { 0.0 }
+    let pad = if s.border { std.num.clamp<f32>(num_or(s.padding_s, 0.10), 0.0, 0.5) * sc + bw } else { 0.0 }
+    let sec_box = ui.Box { h: .Fixed { pt: avail_h * weights[i] }, w: .Fill, pad: ui.Insets.all(gap), justify: vjust, align: h_align }
+    let black = col(17u8, 17u8, 17u8, 1.0)
+    v.col("sec_${i}", sec_box) { mut v =>
+        let wrap_st = if s.border {
+            v.style(ui.Style {
+                border_w: bw
+                border: .Some(black)
+                bg: .Some(col(255u8, 255u8, 255u8, 1.0))
+                pad: ui.Insets.all(pad)
+            })
+        } else {
+            v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        }
+        let wrap_box = ui.Box { w: .Hug, h: .Hug, style: wrap_st }
+        v.col("content_${i}", wrap_box) { mut v =>
+            let lines_box = ui.Box { w: .Fixed { pt: max_w }, h: .Hug, gap: 0.0 }
+            v.col("lines_${i}", lines_box) { mut v =>
+                let txt_st = v.style(ui.Style {
+                    color: .Some(black)
+                    font: font_aligned
+                })
+                for j in 0..lines.len() {
+                    v.text_box("line_${i}_${j}", lines[j], .Fill, .Fixed { pt: line_h }, txt_st)
+                }
+            }
+        }
+    }
+    if std.os.target_os() != 3u8 {
+        v.on_click(.NativeEdit(i))
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let bg = col(244u8, 245u8, 247u8, 1.0)
+    let white = col(255u8, 255u8, 255u8, 1.0)
+    let border = col(222u8, 226u8, 232u8, 1.0)
+    let ink = col(24u8, 24u8, 27u8, 1.0)
+    let muted = col(107u8, 114u8, 128u8, 1.0)
+    let accent = col(220u8, 38u8, 38u8, 1.0)
+
+    let root_st = v.style(ui.Style { bg: .Some(bg) })
+    let content_st = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+    let title_st = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD) })
+    let head_st = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
+    let label_st = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let small_st = v.style(ui.Style { color: .Some(muted), font: ui.Font.sized(11.5, ui.FACE_MEDIUM) })
+    let hbtn_st = v.style(ui.Style {
+        bg: .Some(white)
+        color: .Some(ink)
+        border_w: 1.0
+        border: .Some(border)
+        radius: 6.0
+        corners: .Rounded
+        pad: ui.Insets.xy(9.0, 4.0)
+        font: ui.Font.aligned(12.5, ui.FACE_REGULAR, ui.TextAlign.Left)
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(white)
+        radius: 12.0
+        corners: .Rounded
+        border_w: 1.0
+        border: .Some(border)
+        pad: ui.Insets.all(12.0)
+    })
+    let input_st = v.style(ui.Style {
+        bg: .Some(white)
+        color: .Some(ink)
+        border_w: 1.0
+        border: .Some(border)
+        radius: 6.0
+        pad: ui.Insets.xy(9.0, 4.0)
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let field_spec = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: input_st }
+
+    let (w_in0, h_in0) = size_inches(s)
+    let (fw_in, fh_in) = if s.orientation == 1u64 { (h_in0, w_in0) } else { (w_in0, h_in0) }
+    let phys_w = if s.metrics_valid && s.phys_w_in > 0.0 { s.phys_w_in } else { fw_in }
+    let phys_h = if s.metrics_valid && s.phys_h_in > 0.0 { s.phys_h_in } else { fh_in }
+    let offx = if s.metrics_valid { s.pr_x_in } else { 0.0 }
+    let offy = if s.metrics_valid { s.pr_y_in } else { 0.0 }
+    let prw = if s.metrics_valid && s.pr_w_in > 0.0 { s.pr_w_in } else { phys_w }
+    let prh = if s.metrics_valid && s.pr_h_in > 0.0 { s.pr_h_in } else { phys_h }
+    let sc = std.num.min<f32>(455.0 / phys_w, 480.0 / phys_h)
+    let page_w = phys_w * sc
+    let page_h = phys_h * sc
+    let pr_w_prev = prw * sc
+    let pr_h_prev = prh * sc
+    let offx_prev = std.num.max<f32>(offx, 0.0) * sc
+    let offy_prev = std.num.max<f32>(offy, 0.0) * sc
+    let mt0 = std.num.clamp<f32>(num_or(s.m_top_s, 0.0), 0.0, 5.0)
+    let mb0 = std.num.clamp<f32>(num_or(s.m_bot_s, 0.0), 0.0, 5.0)
+    let ml = std.num.clamp<f32>(num_or(s.m_left_s, 0.0), 0.0, 5.0)
+    let mr = std.num.clamp<f32>(num_or(s.m_right_s, 0.0), 0.0, 5.0)
+    let voff = std.num.clamp<f32>(num_or(s.voff_s, 0.0), -1.0, 1.0)
+    let mt = std.num.max<f32>(mt0 + voff, 0.0)
+    let mb = std.num.max<f32>(mb0 - voff, 0.0)
+    let mt_prev = mt * sc
+    let mb_prev = mb * sc
+    let ml_prev = ml * sc
+    let mr_prev = mr * sc
+    let content_h = std.num.max<f32>(pr_h_prev - mt_prev - mb_prev, 10.0)
+
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: root_st }, |mut v| {
+        v.col("content", ui.Box { h: .Fill, w: .Fill, gap: 10.0, style: content_st }, |mut v| {
+            v.row("header", ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("brand", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+                    v.text("title", APP_TITLE, title_st)
+                })
+                v.space()
+                let ptxt = if s.printers.is_empty() {
+                    WEB_PRINTER_OPTIONS[0]
+                } else if s.printer_ix < s.printers.len() {
+                    s.printers[s.printer_ix].clone()
+                } else { "" }
+                v.col("printer_pick", ui.Box { w: .Fixed { pt: 250.0 }, h: .Hug, gap: 2.0 }, |mut v| {
+                    v.text("printer_lbl", "Printer", small_st)
+                    v.button_box("printer_btn", ptxt, .Fill, .Fixed { pt: 30.0 }, hbtn_st, .PickerOpen(1u64, 0u64))
+                })
+                v.col("size_pick", ui.Box { w: .Fixed { pt: 280.0 }, h: .Hug, gap: 2.0 }, |mut v| {
+                    v.text("size_lbl", "Label size", small_st)
+                    v.button_box("size_btn", size_label(s), .Fill, .Fixed { pt: 30.0 }, hbtn_st, .PickerOpen(2u64, 0u64))
+                })
+            }
+
+            v.row("body", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+                v.scroll("settings", ui.Box { w: .Fixed { pt: 508.0 }, h: .Fill, gap: 10.0 }) { mut v =>
+                    UI_SENTINEL_SETTINGS(mut v, s, card_st, head_st, label_st, small_st, field_spec)
+                }
+                v.col("preview_card", ui.Box { h: .Fill, gap: 10.0, style: card_st }) { mut v =>
+                    v.row("preview_head", ui.Box { h: .Hug, align: .Center }) { mut v =>
+                        v.text("preview_title", "Live preview", head_st)
+                        v.space()
+                        v.text("preview_size", size_label(s), small_st)
+                    }
+                    let stage_st = v.style(ui.Style { bg: .Some(col(238u8, 242u8, 246u8, 1.0)), radius: 10.0, corners: .Rounded })
+                    v.col("stage", ui.Box { h: .Fill, style: stage_st, justify: .Center, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+                        let page_st = v.style(ui.Style {
+                            bg: .Some(white)
+                            radius: 2.0
+                            corners: .Sharp
+                            border_w: 1.0
+                            border: .Some(col(176u8, 184u8, 194u8, 1.0))
+                            shadow_blur: 16.0
+                            shadow_dy: 5.0
+                            shadow_alpha: 0.18
+                        })
+                        let page_box = ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, style: page_st }
+                        v.col("page", page_box) { mut v =>
+                            let inner_pad = ui.Insets {
+                                left: offx_prev + ml_prev
+                                top: offy_prev + mt_prev
+                                right: std.num.max<f32>(page_w - offx_prev - pr_w_prev, 0.0) + mr_prev
+                                bottom: std.num.max<f32>(page_h - offy_prev - pr_h_prev, 0.0) + mb_prev
+                            }
+                            let inner_box = ui.Box { h: .Fill, w: .Fill, pad: inner_pad, gap: 0.0 }
+                            v.col("print_area", inner_box) { mut v =>
+                                for i in 0..3u64 {
+                                    preview_section(s, mut v, i, content_h, sc)
+                                }
+                            }
+                        }
+                    }
+                    v.col("preview_actions", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+                        let can_print = !s.printers.is_empty()
+                        v.row("action_buttons", ui.Box { h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                            ui.kit.button(mut v, "print", "Print label", ui.kit.ButtonStyle { kind: .Primary, size: .Md, disabled: !can_print || s.printing }, .Light, .Print)
+                            ui.kit.button(mut v, "export", "Export SVG", ui.kit.ButtonStyle { kind: if can_print { .Secondary } else { .Primary }, size: .Md }, .Light, .Export)
+                            ui.kit.button(mut v, "reset", "Reset", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, .Light, .Reset)
+                        })
+                        v.text("status", s.status, small_st)
+                    })
+                }
+            }
+        })
+        if s.picker != 0u64 {
+            let scrim_st = v.style(ui.Style { bg: .Some(col(0u8, 0u8, 0u8, 0.35)), overlay: true, blocks_input: true })
+            let dlg_st = v.style(ui.Style {
+                bg: .Some(white)
+                radius: 10.0
+                corners: .Rounded
+                border_w: 1.0
+                border: .Some(border)
+                pad: ui.Insets.all(14.0)
+                overlay: true
+                blocks_input: true
+            })
+            let picker_title = if s.picker == 1u64 { "Choose printer" } else if s.picker == 2u64 { "Choose label size" } else if s.picker_sec < 3u64 { "Choose font · ${SECTION_NAMES[s.picker_sec]}" } else { "Choose font" }
+            v.col("picker_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st, justify: .Center, align: .Center }, |mut v| {
+                v.col("picker_dialog", ui.Box { w: .Fixed { pt: 460.0 }, h: .Fixed { pt: 500.0 }, style: dlg_st, gap: 8.0 }, |mut v| {
+                    v.row("picker_head", ui.Box { h: .Hug, align: .Center }, |mut v| {
+                        v.text("picker_title", picker_title, head_st)
+                        v.space()
+                        ui.kit.button(mut v, "picker_close", "Close", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, .Light, .PickerClose)
+                    })
+                    v.scroll("picker_list", ui.Box { h: .Fill, gap: 2.0 }, |mut v| {
+                        if s.picker == 1u64 {
+                            for i in 0..s.printers.len() {
+                                picker_row(mut v, i, s.printers[i].clone(), s.printer_ix == i, .PrinterPick(i))
+                            }
+                        } else if s.picker == 2u64 {
+                            for i in 0..s.size_names.len() {
+                                picker_row(mut v, i, s.size_names[i].clone(), s.size_ix == i, .SizePick(i))
+                            }
+                        } else if s.picker_sec < 3u64 {
+                            let sec = s.picker_sec
+                            for i in 0..s.font_list.len() {
+                                picker_row(mut v, i, s.font_list[i].clone(), s.fonts[sec] == i, .FontPick(sec, i))
+                            }
+                        }
+                    })
+                })
+            })
+        }
+    })
+}
+
+fn card_header(title: str, mut v: ui.View<Msg>, head_st: ui.StyleId, idx: u64, collapsed: bool) {
+    v.row("card_header_${idx}", ui.Box { h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+        mini_btn(mut v, "card_toggle_${idx}", if collapsed { "+" } else { "-" }, .SectionToggle(idx), 34.0)
+        v.col("card_title_${idx}", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+            v.text("card_title_txt", title, head_st)
+        })
+        v.on_click(.SectionToggle(idx))
+    })
+}
+
+fn icon_btn_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
+    let accent = col(220u8, 38u8, 38u8, 1.0)
+    let border = col(222u8, 226u8, 232u8, 1.0)
+    v.style(ui.Style {
+        bg: .Some(if active { col(254u8, 235u8, 235u8, 1.0) } else { col(255u8, 255u8, 255u8, 1.0) })
+        border_w: if active { 1.5 } else { 1.0 }
+        border: .Some(if active { accent } else { border })
+        radius: 6.0
+        corners: .Rounded
+    })
+}
+
+fn orient_btn(mut v: ui.View<Msg>, key: str, idx: u64, active: bool, size: f32) {
+    let st = icon_btn_style(mut v, active)
+    let rect_st = v.style(ui.Style {
+        border_w: 1.5
+        border: .Some(col(30u8, 30u8, 30u8, 1.0))
+        bg: .Some(col(255u8, 255u8, 255u8, 1.0))
+        radius: 2.0
+    })
+    v.col(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st, justify: .Center, align: .Center }, |mut v| {
+        v.on_click(.OrientPick(idx))
+        v.describe_radio(active)
+        if idx == 0u64 {
+            v.rect("${key}_p", ui.Box { w: .Fixed { pt: size * 0.36 }, h: .Fixed { pt: size * 0.54 }, style: rect_st })
+        } else {
+            v.rect("${key}_l", ui.Box { w: .Fixed { pt: size * 0.54 }, h: .Fixed { pt: size * 0.36 }, style: rect_st })
+        }
+    })
+}
+
+fn align_btn(mut v: ui.View<Msg>, key: str, idx: u64, active: bool, size: f32) {
+    let st = icon_btn_style(mut v, active)
+    let ink = col(24u8, 24u8, 27u8, 1.0)
+    let bar_st = v.style(ui.Style { bg: .Some(ink), radius: 1.0, corners: .Rounded })
+    let al: ui.Align = if idx == 0u64 { .Start } else if idx == 2u64 { .End } else { .Center }
+    v.col(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st, justify: .Center, align: .Center }, |mut v| {
+        v.on_click(.AlignPick(idx))
+        v.describe_radio(active)
+        v.col("${key}_bars", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: al }, |mut v| {
+            v.rect("b1", ui.Box { w: .Fixed { pt: size * 0.50 }, h: .Fixed { pt: 2.0 }, style: bar_st })
+            v.rect("b2", ui.Box { w: .Fixed { pt: size * 0.32 }, h: .Fixed { pt: 2.0 }, style: bar_st })
+            v.rect("b3", ui.Box { w: .Fixed { pt: size * 0.42 }, h: .Fixed { pt: 2.0 }, style: bar_st })
+        })
+    })
+}
+
+fn valign_btn(mut v: ui.View<Msg>, key: str, sec: u64, idx: u64, active: bool, size: f32) {
+    let st = icon_btn_style(mut v, active)
+    let ink = col(24u8, 24u8, 27u8, 1.0)
+    let bar_st = v.style(ui.Style { bg: .Some(ink), radius: 1.0, corners: .Rounded })
+    let jst = valign_justify(idx)
+    v.col(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st, justify: .Center, align: .Center }, |mut v| {
+        v.on_click(.ValignPick(sec, idx))
+        v.describe_radio(active)
+        v.col("${key}_bars", ui.Box { w: .Hug, h: .Fixed { pt: size * 0.56 }, gap: 1.5, justify: jst, align: .Center }, |mut v| {
+            v.rect("b1", ui.Box { w: .Fixed { pt: size * 0.40 }, h: .Fixed { pt: 2.0 }, style: bar_st })
+            v.rect("b2", ui.Box { w: .Fixed { pt: size * 0.40 }, h: .Fixed { pt: 2.0 }, style: bar_st })
+            v.rect("b3", ui.Box { w: .Fixed { pt: size * 0.40 }, h: .Fixed { pt: 2.0 }, style: bar_st })
+        })
+    })
+}
+
+fn bold_btn(mut v: ui.View<Msg>, key: str, sec: u64, active: bool, size: f32) {
+    let st = icon_btn_style(mut v, active)
+    let fg = if active { col(220u8, 38u8, 38u8, 1.0) } else { col(24u8, 24u8, 27u8, 1.0) }
+    let b_st = v.style(ui.Style { color: .Some(fg), font: ui.Font.aligned(13.0, ui.FACE_BOLD, ui.TextAlign.Center) })
+    v.col(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st, justify: .Center, align: .Center }, |mut v| {
+        v.on_click(.BoldToggle(sec))
+        v.describe_switch(active)
+        v.text_box("${key}_b", "B", .Hug, .Hug, b_st)
+    })
+}
+
+fn mini_btn(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, width: f32) {
+    let st = v.style(ui.Style {
+        bg: .Some(col(255u8, 255u8, 255u8, 1.0))
+        color: .Some(col(24u8, 24u8, 27u8, 1.0))
+        border_w: 1.0
+        border: .Some(col(222u8, 226u8, 232u8, 1.0))
+        radius: 5.0
+        corners: .Rounded
+        pad: ui.Insets.zero()
+        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, ui.TextAlign.Center)
+    })
+    v.button_box(key, label, .Fixed { pt: width }, .Fixed { pt: 24.0 }, st, move msg)
+}
+
+fn template_tile(mut v: ui.View<Msg>, i: u64, active: bool) {
+    let accent = col(220u8, 38u8, 38u8, 1.0)
+    let border = col(222u8, 226u8, 232u8, 1.0)
+    let muted = col(107u8, 114u8, 128u8, 1.0)
+    let tile_st = v.style(ui.Style {
+        bg: .Some(if active { col(254u8, 240u8, 240u8, 1.0) } else { col(255u8, 255u8, 255u8, 1.0) })
+        border_w: if active { 1.5 } else { 1.0 }
+        border: .Some(if active { accent } else { border })
+        radius: 8.0
+        corners: .Rounded
+        pad: ui.Insets { left: 4.0, top: 5.0, right: 4.0, bottom: 4.0 }
+    })
+    let page_st = v.style(ui.Style {
+        bg: .Some(col(255u8, 255u8, 255u8, 1.0))
+        border_w: 1.0
+        border: .Some(col(96u8, 104u8, 116u8, 1.0))
+        radius: 2.0
+        corners: .Rounded
+        pad: ui.Insets.all(3.0)
+    })
+    let seg_st = v.style(ui.Style {
+        bg: .Some(if active { col(240u8, 192u8, 192u8, 1.0) } else { col(232u8, 237u8, 243u8, 1.0) })
+        radius: 2.0
+        corners: .Rounded
+    })
+    let cap_st = v.style(ui.Style {
+        color: .Some(if active { accent } else { muted })
+        font: ui.Font.aligned(10.5, ui.FACE_MEDIUM, ui.TextAlign.Center)
+    })
+    let weights = section_weights(i)
+    v.col("tile_${i}", ui.Box { w: .Fixed { pt: 104.0 }, h: .Hug, style: tile_st, gap: 4.0, align: .Center }, |mut v| {
+        v.on_click(.TemplatePick(i))
+        v.describe_radio(active)
+        v.col("page_${i}", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 32.0 }, style: page_st, gap: 1.0 }, |mut v| {
+            for j in 0..3u64 {
+                let wt = weights[j]
+                if wt > 0.0 {
+                    let hh = (wt * 24.0).max(2.0)
+                    v.rect("seg_${j}", ui.Box { w: .Fill, h: .Fixed { pt: hh }, style: seg_st })
+                }
+            }
+        })
+        v.text_box("cap_${i}", TEMPLATE_CAPTIONS[i], .Fill, .Hug, cap_st)
+    })
+}
+
+fn picker_row(mut v: ui.View<Msg>, idx: u64, label: str, active: bool, move msg: Msg) {
+    let accent = col(220u8, 38u8, 38u8, 1.0)
+    let ink = col(24u8, 24u8, 27u8, 1.0)
+    let st = v.style(ui.Style {
+        bg: .Some(if active { col(254u8, 235u8, 235u8, 1.0) } else { col(255u8, 255u8, 255u8, 1.0) })
+        color: .Some(if active { accent } else { ink })
+        border_w: if active { 1.0 } else { 0.0 }
+        border: .Some(accent)
+        radius: 5.0
+        corners: .Rounded
+        pad: ui.Insets.xy(8.0, 4.0)
+        font: ui.Font.aligned(12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, ui.TextAlign.Left)
+    })
+    v.button_box("pick_${idx}", label, .Fill, .Fixed { pt: 28.0 }, st, move msg)
+}
+
+fn clamp_boundary(text: str, at: u64) -> u64 {
+    let n = std.num.min<u64>(at, text.len())
+    let out = n
+    while out > 0u64 && !text.is_char_boundary(out) { out -= 1u64 }
+    out
+}
+
+fn next_boundary(text: str, at: u64) -> u64 {
+    let n = clamp_boundary(text, at)
+    if n >= text.len() { return text.len() }
+    let out = n + 1u64
+    while out < text.len() && !text.is_char_boundary(out) { out += 1u64 }
+    std.num.min<u64>(out, text.len())
+}
+
+fn prev_boundary(text: str, at: u64) -> u64 {
+    let n = clamp_boundary(text, at)
+    if n == 0u64 { return 0u64 }
+    let out = n - 1u64
+    while out > 0u64 && !text.is_char_boundary(out) { out -= 1u64 }
+    out
+}
+
+fn byte_for_col(line: str, col: u64) -> u64 {
+    let b = 0u64
+    let c = 0u64
+    while b < line.len() && c < col {
+        b = next_boundary(line, b)
+        c += 1u64
+    }
+    b
+}
+
+fn editor_lines(text: str) -> Vec<str> {
+    let lines = text.split("\n")
+    if lines.len() == 0u64 { lines.push("") }
+    lines
+}
+
+fn line_start_offset(lines: [str], idx: u64) -> u64 {
+    let off = 0u64
+    for i in 0..idx {
+        if i < lines.len() { off += lines[i].len() + 1u64 }
+    }
+    off
+}
+
+fn hit_offset(text: str, x: f32, y: f32) -> u64 {
+    let lines = editor_lines(text)
+    let row_raw = (std.num.max<f32>(y - 8.0, 0.0) / 20.0).to_u64()
+    let row = std.num.min<u64>(row_raw, lines.len() - 1u64)
+    let line = lines[row].clone()
+    let start = line_start_offset(lines.view_of(), row)
+    let col = (std.num.max<f32>(x - 10.0, 0.0) / 7.2).to_u64()
+    clamp_boundary(text, start + byte_for_col(line, col))
+}
+
+fn line_bounds(text: str, off: u64) -> (u64, u64) {
+    let at = clamp_boundary(text, off)
+    let a = at
+    while a > 0u64 && text.byte(a - 1u64) != 10u8 { a -= 1u64 }
+    let b = at
+    while b < text.len() && text.byte(b) != 10u8 { b += 1u64 }
+    (a, b)
+}
+
+fn vertical_move(text: str, off: u64, down: bool) -> u64 {
+    let (a, b) = line_bounds(text, off)
+    let col = off - a
+    if down {
+        if b >= text.len() { return text.len() }
+        let next_start = b + 1u64
+        let (na, nb) = line_bounds(text, next_start)
+        clamp_boundary(text, na + std.num.min<u64>(col, nb - na))
+    } else {
+        if a == 0u64 { return 0u64 }
+        let (pa, pb) = line_bounds(text, a - 1u64)
+        clamp_boundary(text, pa + std.num.min<u64>(col, pb - pa))
+    }
+}
+
+fn replace_range(text: str, a: u64, b: u64, ins: str) -> str {
+    let lo = clamp_boundary(text, std.num.min<u64>(a, b))
+    let hi = clamp_boundary(text, std.num.max<u64>(a, b))
+    let out = text[0u64..lo].clone()
+    out.push(ins)
+    out.push(text[hi..text.len()].clone())
+    out
+}
+
+fn set_section_text(mut s: State, sec: u64, move text: str) {
+    if sec == 0u64 { s.top_text = text }
+    else if sec == 1u64 { s.body_text = text }
+    else if sec == 2u64 { s.foot_text = text }
+}
+
+fn set_section_sel(mut s: State, sec: u64, anchor: u64, caret: u64) {
+    if sec < 3u64 {
+        s.sel_anchor[sec] = anchor
+        s.sel_caret[sec] = caret
+    }
+}
+
+fn insert_editor_text(mut s: State, sec: u64, ins: str) {
+    if sec >= 3u64 { return }
+    let text = section_text(s, sec)
+    let a = std.num.min<u64>(s.sel_anchor[sec], s.sel_caret[sec])
+    let b = std.num.max<u64>(s.sel_anchor[sec], s.sel_caret[sec])
+    let ins_len = ins.len()
+    let next = replace_range(text, a, b, ins)
+    let caret = clamp_boundary(next, a + ins_len)
+    set_section_text(mut s, sec, next)
+    set_section_sel(mut s, sec, caret, caret)
+}
+
+fn section_group(mut v: ui.View<Msg>, s: State, sec: u64, label_st: ui.StyleId, small_st: ui.StyleId) {
+    let desktop = std.os.target_os() != 3u8
+    let name = SECTION_NAMES[sec]
+    let ink = col(24u8, 24u8, 27u8, 1.0)
+    let white = col(255u8, 255u8, 255u8, 1.0)
+    let border = col(222u8, 226u8, 232u8, 1.0)
+    let accent = col(220u8, 38u8, 38u8, 1.0)
+    let num_st = v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, ui.TextAlign.Center) })
+    let font_btn_st = v.style(ui.Style {
+        bg: .Some(white)
+        color: .Some(ink)
+        border_w: 1.0
+        border: .Some(border)
+        radius: 5.0
+        corners: .Rounded
+        pad: ui.Insets.xy(6.0, 2.0)
+        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Left)
+    })
+    let text = section_text(s, sec)
+    let lines = editor_lines(text)
+    let focused = !desktop && s.focused_sec == sec
+    let box_h = std.num.clamp<f32>(16.0 + lines.len().to_f32() * 20.0, 52.0, 150.0)
+    let box_st = v.style(ui.Style {
+        bg: .Some(white)
+        border_w: if focused { 1.5 } else { 1.0 }
+        border: .Some(if focused { accent } else { border })
+        radius: 6.0
+        corners: .Rounded
+        pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 8.0 }
+    })
+    let line_text_st = v.style(ui.Style { color: .Some(ink), pad: ui.Insets.zero(), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, ui.TextAlign.Left) })
+    let sel_st = v.style(ui.Style { color: .Some(accent), pad: ui.Insets.zero(), font: ui.Font.aligned(13.0, ui.FACE_BOLD, ui.TextAlign.Left) })
+    let caret_st = v.style(ui.Style { bg: .Some(accent) })
+    let anchor = s.sel_anchor[sec]
+    let caret = s.sel_caret[sec]
+    let sel_lo = std.num.min<u64>(anchor, caret)
+    let sel_hi = std.num.max<u64>(anchor, caret)
+    v.col("sec_group_${sec}", ui.Box { h: .Hug, gap: 4.0 }, |mut v| {
+        v.row("sec_head_${sec}", ui.Box { h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
+            v.col("sec_namebox_${sec}", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 28.0 }, justify: .Center }, |mut v| {
+                v.text("sec_name_${sec}", name, label_st)
+            })
+            for i in 0..3u64 {
+                valign_btn(mut v, "va_${sec}_${i}", sec, i, s.valigns[sec] == i, 24.0)
+            }
+            v.button_box("font_btn_${sec}", font_name(s, sec), .Fixed { pt: 142.0 }, .Fixed { pt: 26.0 }, font_btn_st, .PickerOpen(3u64, sec))
+            bold_btn(mut v, "bold_${sec}", sec, s.font_bold[sec], 24.0)
+            mini_btn(mut v, "szm_${sec}", "−", .SizeStep(sec, -1), 20.0)
+            v.text_box("szv_${sec}", show_f(s.pts[sec]), .Fixed { pt: 26.0 }, .Fixed { pt: 24.0 }, num_st)
+            mini_btn(mut v, "szp_${sec}", "+", .SizeStep(sec, 1), 20.0)
+            if desktop {
+                mini_btn(mut v, "edit_${sec}", "Edit", .NativeEdit(sec), 46.0)
+            }
+        })
+        v.col("editor_${sec}", ui.Box { w: .Fill, h: .Fixed { pt: box_h }, style: box_st, gap: 0.0, align: .Start }, |mut v| {
+            for li in 0..lines.len() {
+                let line = lines[li].clone()
+                let len = line.len()
+                let ls = line_start_offset(lines.view_of(), li)
+                let le = ls + len
+                if sel_lo < sel_hi && sel_hi > ls && sel_lo <= le {
+                    let a_rel = clamp_boundary(line, if sel_lo > ls { sel_lo - ls } else { 0u64 })
+                    let b_rel = clamp_boundary(line, if sel_hi < le { sel_hi - ls } else { len })
+                    let prefix = line[0u64..a_rel].clone()
+                    let selected = line[a_rel..b_rel].clone()
+                    let suffix = line[b_rel..len].clone()
+                    v.row_ix(li, ui.Box { h: .Fixed { pt: 20.0 }, w: .Fill, align: .Start, gap: 0.0 }, |mut v| {
+                        if !prefix.is_empty() { v.text_box("pre", prefix, .Hug, .Fixed { pt: 20.0 }, line_text_st) }
+                        if !selected.is_empty() { v.text_box("sel", selected, .Hug, .Fixed { pt: 20.0 }, sel_st) }
+                        if !suffix.is_empty() { v.text_box("suf", suffix, .Hug, .Fixed { pt: 20.0 }, line_text_st) }
+                        if focused && caret == le { v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 16.0 }, style: caret_st }) }
+                    })
+                } else if focused && caret >= ls && caret <= le {
+                    let c_rel = clamp_boundary(line, caret - ls)
+                    let pre = line[0u64..c_rel].clone()
+                    let post = line[c_rel..len].clone()
+                    v.row_ix(li, ui.Box { h: .Fixed { pt: 20.0 }, w: .Fill, align: .Start, gap: 0.0 }, |mut v| {
+                        if !pre.is_empty() { v.text_box("pre", pre, .Hug, .Fixed { pt: 20.0 }, line_text_st) }
+                        v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 16.0 }, style: caret_st })
+                        if !post.is_empty() { v.text_box("post", post, .Hug, .Fixed { pt: 20.0 }, line_text_st) }
+                    })
+                } else {
+                    v.row_ix(li, ui.Box { h: .Fixed { pt: 20.0 }, w: .Fill, align: .Start, gap: 0.0 }, |mut v| {
+                        if line.is_empty() {
+                            v.spacer("empty", .Fill, .Fixed { pt: 20.0 })
+                        } else {
+                            v.text_box("txt", line, .Hug, .Fixed { pt: 20.0 }, line_text_st)
+                        }
+                    })
+                }
+            }
+        })
+        if desktop {
+            v.on_click(.NativeEdit(sec))
+        } else {
+            v.on_input_masked(ui.InputMask.all(), |move ev| -> ui.Reply<Msg> {
+                match move ev.kind {
+                    .Down { button, clicks } => if button is .Left { .Send(.EditorDown(sec, ev.x, ev.y, clicks, ev.time_ns)) } else { .Pass }
+                    .Move => .Send(.EditorMove(sec, ev.x, ev.y))
+                    .Up { button } => if button is .Left { .Send(.EditorUp(sec)) } else { .Pass }
+                    .Key { key, .. } => .Send(.EditorKey(sec, key, ev.mods))
+                    .Text { text } => .Send(.EditorText(sec, move text))
+                    .Focus => .Send(.EditorFocus(sec))
+                    .Blur => .Send(.EditorBlur(sec))
+                    _ => .Pass
+                }
+            })
+        }
+    })
+}
+
+fn UI_SENTINEL_SETTINGS(mut v: ui.View<Msg>, s: State, card_st: ui.StyleId, head_st: ui.StyleId, label_st: ui.StyleId, small_st: ui.StyleId, field_spec: ui.FieldSpec) {
+    // Label setup card
+    v.col("setup_card", ui.Box { h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        card_header("Label setup", mut v, head_st, 0u64, s.collapsed[0])
+        if !s.collapsed[0] {
+            v.row("orientation_row", ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("orientation_label", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 30.0 }, justify: .Center }, |mut v| {
+                    v.text("orientation_label_txt", "Orientation", label_st)
+                })
+                orient_btn(mut v, "orient_p", 0u64, s.orientation == 0u64, 28.0)
+                orient_btn(mut v, "orient_l", 1u64, s.orientation == 1u64, 28.0)
+            }
+            v.row("alignment_row", ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("alignment_label", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 30.0 }, justify: .Center }, |mut v| {
+                    v.text("alignment_label_txt", "Alignment", label_st)
+                })
+                align_btn(mut v, "align_l", 0u64, s.alignment == 0u64, 28.0)
+                align_btn(mut v, "align_c", 1u64, s.alignment == 1u64, 28.0)
+                align_btn(mut v, "align_r", 2u64, s.alignment == 2u64, 28.0)
+            }
+            v.col("template_block", ui.Box { h: .Hug, gap: 4.0 }, |mut v| {
+                v.row("template_head", ui.Box { h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+                    v.text("template_lbl", "Template", label_st)
+                    v.space()
+                    mini_btn(mut v, "ts_left", "<", .TemplateScroll(-1), 24.0)
+                    mini_btn(mut v, "ts_right", ">", .TemplateScroll(1), 24.0)
+                })
+                v.row("template_tiles", ui.Box { h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                    for j in 0..4u64 {
+                        let i = s.template_scroll + j
+                        if i < 5u64 {
+                            template_tile(mut v, i, s.template == i)
+                        }
+                    }
+                })
+                v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| -> ui.Reply<Msg> {
+                    match move ev.kind {
+                        .Wheel { dx, dy, .. } => {
+                            let sum = dx + dy
+                            if sum > 0.0 { .Send(.TemplateScroll(1)) }
+                            else if sum < 0.0 { .Send(.TemplateScroll(-1)) }
+                            else { .Pass }
+                        }
+                        _ => .Pass
+                    }
+                })
+            })
+        }
+    }
+
+    // Template and page card
+    v.col("page_card", ui.Box { h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        card_header("Template and page", mut v, head_st, 1u64, s.collapsed[1])
+        if !s.collapsed[1] {
+            v.row("border_row", ui.Box { h: .Hug, align: .End, gap: 10.0 }) { mut v =>
+                v.col("border_sw_col", ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 32.0 }, justify: .Center }, |mut v| {
+                    ui.kit.switch(mut v, "border", "Border", s.border, .BorderToggle, .Light)
+                })
+                v.col("pad_col", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("pad_lbl", "Padding (in)", small_st)
+                    v.field("pad_field", "Padding (in)", s.padding_s, field_spec, { move t => .PaddingSet(move t) })
+                }
+                v.col("bw_col", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("bw_lbl", "Border (pt)", small_st)
+                    v.field("bw_field", "Border (pt)", s.border_s, field_spec, { move t => .BorderSet(move t) })
+                }
+            }
+            v.text("margins_lbl", "Margins and V offset (in; - up / + down)", small_st)
+            v.row("margins_row", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                v.col("mt_col", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("mt_lbl", "Top", small_st)
+                    v.field("mt_field", "Top margin", s.m_top_s, field_spec, { move t => .MTokSet(move t) })
+                }
+                v.col("mb_col", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("mb_lbl", "Bottom", small_st)
+                    v.field("mb_field", "Bottom margin", s.m_bot_s, field_spec, { move t => .MBotSet(move t) })
+                }
+                v.col("ml_col", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("ml_lbl", "Left", small_st)
+                    v.field("ml_field", "Left margin", s.m_left_s, field_spec, { move t => .MLeftSet(move t) })
+                }
+                v.col("mr_col", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("mr_lbl", "Right", small_st)
+                    v.field("mr_field", "Right margin", s.m_right_s, field_spec, { move t => .MRightSet(move t) })
+                }
+                v.col("vo_col", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("vo_lbl", "Offset", small_st)
+                    v.field("vo_field", "Vertical offset", s.voff_s, field_spec, { move t => .VOffsetSet(move t) })
+                }
+            }
+        }
+    }
+
+    // Label text card
+    v.col("text_card", ui.Box { h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        card_header("Label text", mut v, head_st, 2u64, s.collapsed[2])
+        if !s.collapsed[2] {
+            for sec in 0..3u64 {
+                if uses_section(s.template, sec) {
+                    section_group(mut v, s, sec, label_st, small_st)
+                }
+            }
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .PickerOpen(kind, sec) => {
+            s.picker = kind
+            s.picker_sec = sec
+        }
+        .PickerClose => s.picker = 0u64
+        .PrinterPick(i) => {
+            if i < s.printers.len() { s.printer_ix = i }
+            s.picker = 0u64
+            if !s.printers.is_empty() && s.printer_ix < s.printers.len() {
+                s.status = "Ready · printer set to ${s.printers[s.printer_ix]}."
+            }
+        }
+        .SizePick(i) => {
+            if i < s.size_names.len() { s.size_ix = i }
+            s.picker = 0u64
+        }
+        .TemplatePick(i) => {
+            if i < 5u64 {
+                s.template = i
+                s.template_scroll = if i >= 4u64 { 1u64 } else { 0u64 }
+            }
+            s.picker = 0u64
+        }
+        .TemplateScroll(d) => {
+            if d < 0i32 && s.template_scroll > 0u64 { s.template_scroll -= 1u64 }
+            else if d > 0i32 && s.template_scroll < 1u64 { s.template_scroll += 1u64 }
+        }
+        .SectionToggle(i) => {
+            if i < 3u64 { s.collapsed[i] = !s.collapsed[i] }
+        }
+        .OrientPick(i) => s.orientation = if i < 2u64 { i } else { s.orientation }
+        .AlignPick(i) => s.alignment = if i < 3u64 { i } else { s.alignment }
+        .BorderToggle => s.border = !s.border
+        .PaddingSet(t) => s.padding_s = t
+        .BorderSet(t) => s.border_s = t
+        .MTokSet(t) => s.m_top_s = t
+        .MBotSet(t) => s.m_bot_s = t
+        .MLeftSet(t) => s.m_left_s = t
+        .MRightSet(t) => s.m_right_s = t
+        .VOffsetSet(t) => s.voff_s = t
+        .ValignPick(sec, i) => {
+            if sec < 3u64 && i < 3u64 { s.valigns[sec] = i }
+        }
+        .FontPick(sec, i) => {
+            if sec < 3u64 && i < s.font_list.len() { s.fonts[sec] = i }
+            s.picker = 0u64
+        }
+        .BoldToggle(sec) => {
+            if sec < 3u64 { s.font_bold[sec] = !s.font_bold[sec] }
+        }
+        .SizeStep(sec, delta) => {
+            if sec < 3u64 {
+                let cur = s.pts[sec]
+                s.pts[sec] = std.num.clamp<f32>(cur + delta.to_f32(), 5.0, 72.0)
+            }
+        }
+        .EditorDown(sec, x, y, clicks, time_ns) => {
+            if sec < 3u64 {
+                let text = section_text(s, sec)
+                let off = hit_offset(text, x, y)
+                let repeated = s.last_click_sec == sec && s.last_click_time > 0u64 && time_ns > s.last_click_time
+                    && time_ns - s.last_click_time <= 450_000_000u64
+                    && std.f32.abs(x - s.last_click_x) <= 4.0 && std.f32.abs(y - s.last_click_y) <= 4.0
+                let run = if repeated { s.click_run % 3u32 + 1u32 } else { 1u32 }
+                if clicks > run { run = clicks }
+                s.last_click_sec = sec
+                s.last_click_time = time_ns
+                s.last_click_x = x
+                s.last_click_y = y
+                s.click_run = run
+                s.focused_sec = sec
+                s.editor_dragging = true
+                if run >= 3u32 {
+                    set_section_sel(mut s, sec, 0u64, text.len())
+                } else if run == 2u32 {
+                    let bytes = std.bytes.of_str(text.clone())
+                    let (lo, hi) = ui.edit_run(bytes.view_of(), 0u64, text.len(), off)
+                    set_section_sel(mut s, sec, lo, hi)
+                } else {
+                    set_section_sel(mut s, sec, off, off)
+                }
+            }
+        }
+        .EditorMove(sec, x, y) => {
+            if s.editor_dragging && sec < 3u64 && s.focused_sec == sec {
+                let moved = std.f32.abs(x - s.last_click_x) > 1.5 || std.f32.abs(y - s.last_click_y) > 1.5
+                if moved {
+                    let text = section_text(s, sec)
+                    let off = hit_offset(text, x, y)
+                    let anchor = s.sel_anchor[sec]
+                    set_section_sel(mut s, sec, anchor, off)
+                }
+            }
+        }
+        .EditorUp(_sec) => s.editor_dragging = false
+        .EditorKey(sec, key, mods) => {
+            if sec < 3u64 {
+                let text = section_text(s, sec)
+                let bytes = std.bytes.of_str(text.clone())
+                let anchor = s.sel_anchor[sec]
+                let caret = s.sel_caret[sec]
+                let sel_lo = std.num.min<u64>(anchor, caret)
+                let sel_hi = std.num.max<u64>(anchor, caret)
+                match ui.edit_key(key, mods) {
+                    .Move { unit, right, extend } => {
+                        let to = if unit is .Line {
+                            let (a, b) = line_bounds(text, caret)
+                            if right { b } else { a }
+                        } else {
+                            ui.edit_step(bytes.view_of(), 0u64, text.len(), caret, right, unit)
+                        }
+                        set_section_sel(mut s, sec, if extend { anchor } else { to }, to)
+                    }
+                    .Delete { unit, right } => {
+                        if sel_hi > sel_lo {
+                            let next = replace_range(text, sel_lo, sel_hi, "")
+                            set_section_text(mut s, sec, next)
+                            set_section_sel(mut s, sec, sel_lo, sel_lo)
+                        } else {
+                            let to = if unit is .Line {
+                                let (a, b) = line_bounds(text, caret)
+                                if right { b } else { a }
+                            } else {
+                                ui.edit_step(bytes.view_of(), 0u64, text.len(), caret, right, unit)
+                            }
+                            let a = std.num.min<u64>(caret, to)
+                            let b = std.num.max<u64>(caret, to)
+                            let next = replace_range(text, a, b, "")
+                            set_section_text(mut s, sec, next)
+                            set_section_sel(mut s, sec, a, a)
+                        }
+                    }
+                    .SelectAll => set_section_sel(mut s, sec, 0u64, text.len()),
+                    .Pass => {
+                        match key {
+                            .Enter => insert_editor_text(mut s, sec, "\n"),
+                            .Space => insert_editor_text(mut s, sec, " "),
+                            .Escape => {
+                                s.focused_sec = 3u64
+                                s.editor_dragging = false
+                            }
+                            .Up => {
+                                let to = vertical_move(text, caret, false)
+                                set_section_sel(mut s, sec, to, to)
+                            }
+                            .Down => {
+                                let to = vertical_move(text, caret, true)
+                                set_section_sel(mut s, sec, to, to)
+                            }
+                            .Char { ch } => {
+                                if ch >= 32u32 && ch != 127u32 {
+                                    insert_editor_text(mut s, sec, std.text.from_scalar(ch))
+                                }
+                            }
+                            _ => ()
+                        }
+                    }
+                    _ => ()
+                }
+            }
+        }
+        .EditorText(sec, t) => {
+            if sec < 3u64 {
+                s.focused_sec = sec
+                insert_editor_text(mut s, sec, t)
+            }
+        }
+        .EditorFocus(sec) => {
+            if sec < 3u64 { s.focused_sec = sec }
+        }
+        .EditorBlur(sec) => {
+            if s.focused_sec == sec {
+                s.focused_sec = 3u64
+                s.editor_dragging = false
+            }
+        }
+        .NativeEdit(sec) => {
+            if sec < 3u64 {
+                s.native_edit_pending = sec
+                s.picker = 0u64
+                s.focused_sec = 3u64
+                s.editor_dragging = false
+            }
+        }
+        .Print => {
+            if !s.printers.is_empty() && !s.printing {
+                if s.printer_ix < s.printers.len() {
+                    s.status = "Sending to ${s.printers[s.printer_ix]}…"
+                } else {
+                    s.status = "Sending to the printer…"
+                }
+                s.printing = true
+                s.print_pending = true
+            }
+        }
+        .Export => {
+            s.export_pending = true
+            s.status = if std.os.target_os() == 3u8 { "Web build is a live preview · use a desktop build to print or export SVG." } else { "Writing instant-label.svg…" }
+        }
+        .Reset => {
+            let d = initial_state()
+            s.picker = 0u64
+            s.size_ix = d.size_ix
+            s.template = d.template
+            s.template_scroll = 0u64
+            s.collapsed = [false, false, false]
+            s.orientation = d.orientation
+            s.alignment = d.alignment
+            s.border = d.border
+            s.padding_s = d.padding_s
+            s.border_s = d.border_s
+            s.m_top_s = d.m_top_s
+            s.m_bot_s = d.m_bot_s
+            s.m_left_s = d.m_left_s
+            s.m_right_s = d.m_right_s
+            s.voff_s = d.voff_s
+            s.valigns = d.valigns
+            s.font_bold = d.font_bold
+            s.pts = d.pts
+            let fi = 0u64
+            let bi = 0u64
+            for i in 0..s.font_list.len() {
+                if s.font_list[i] == "Segoe UI" { fi = i }
+                if s.font_list[i] == "Segoe UI Semibold" { bi = i }
+            }
+            s.fonts = [fi, bi, fi]
+            s.top_text = d.top_text
+            s.body_text = d.body_text
+            s.foot_text = d.foot_text
+            s.focused_sec = 3u64
+            s.native_edit_pending = 99u64
+            s.editor_dragging = false
+            s.click_run = 0u32
+            s.last_click_time = 0u64
+            s.sel_anchor = [0, 0, 0]
+            s.sel_caret = [0, 0, 0]
+            s.status = "Reset to defaults."
+            s.export_pending = false
+            s.print_pending = false
+            s.printing = false
+        }
+    }
+    cmds
+}
+
+fn xml_escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+fn show_f(x: f32) -> str {
+    std.text.show(x)
+}
+
+fn svg_family(s: State, i: u64) -> str {
+    let out = "'"
+    out.push(font_name(s, i))
+    out.push("', sans-serif")
+    out
+}
+
+fn svg_weight(s: State, i: u64) -> u64 {
+    if s.font_bold[i] { 700u64 } else { 400u64 }
+}
+
+fn section_svg(lines: Vec<str>, border_on: bool, padding_in: f32, border_pt: f32, vl: u64, al: u64, x: f32, y: f32, w: f32, h: f32, font_pt: f32, family: str, weight: u64) -> str {
+    let count = lines.len()
+    if count == 0u64 { return "" }
+    let text_align = match al {
+        0u64 => "left"
+        2u64 => "right"
+        _ => "center"
+    }
+    let fsize = std.num.clamp<f32>(font_pt, 5.0, 96.0) * (100.0 / 72.0)
+    let line_h = fsize * 1.4
+    let max_len: u64 = 1u64
+    for i in 0..count {
+        let n = lines[i].len()
+        if n > max_len { max_len = n }
+    }
+    let block_w = std.num.max<f32>(max_len.to_f32() * fsize * 0.56, fsize)
+    let bw = if border_on { std.num.clamp<f32>(border_pt, 0.1, 12.0) * (100.0 / 72.0) } else { 0.0 }
+    let pad_css = if border_on { std.num.clamp<f32>(padding_in, 0.0, 0.5) * 100.0 } else { 0.0 }
+    let total_pad = pad_css + bw
+    let box_w = block_w + 2.0 * total_pad
+    let box_h = line_h * count.to_f32() + 2.0 * total_pad
+    let gap = 3.0 * (100.0 / 72.0)
+    let ix = x + gap
+    let iy = y + gap
+    let iw = std.num.max<f32>(w - 2.0 * gap, 1.0)
+    let ih = std.num.max<f32>(h - 2.0 * gap, 1.0)
+    let cx = if al == 0u64 { ix } else if al == 2u64 { ix + iw - box_w } else { ix + (iw - box_w) * 0.5 }
+    let cy = if vl == 0u64 { iy } else if vl == 2u64 { iy + ih - box_h } else { iy + (ih - box_h) * 0.5 }
+    if cx < ix { cx = ix }
+    if cy < iy { cy = iy }
+    let content = ""
+    for i in 0..count {
+        if i > 0u64 { content.push("<br/>") }
+        content.push(xml_escape(lines[i]))
+    }
+    let border_css = if border_on { "border:${show_f(bw)}px solid #111111;" } else { "" }
+    let style = "box-sizing:border-box;width:100%;height:100%;text-align:${text_align};padding:${show_f(pad_css)}px;${border_css}font-family:${family};font-size:${show_f(fsize)}px;font-weight:${weight};line-height:${show_f(line_h)}px;color:#111111;white-space:nowrap;overflow:hidden;"
+    "<foreignObject x=\"${show_f(cx)}\" y=\"${show_f(cy)}\" width=\"${show_f(box_w)}\" height=\"${show_f(box_h)}\"><div xmlns=\"http://www.w3.org/1999/xhtml\" style=\"${style}\">${content}</div></foreignObject>"
+}
+
+fn label_svg(s: State) -> str {
+    let (w0, h0) = size_inches(s)
+    let (fw, fh) = if s.orientation == 1u64 { (h0, w0) } else { (w0, h0) }
+    let phys_w = if s.metrics_valid && s.phys_w_in > 0.0 { s.phys_w_in } else { fw }
+    let phys_h = if s.metrics_valid && s.phys_h_in > 0.0 { s.phys_h_in } else { fh }
+    let offx_in = if s.metrics_valid { s.pr_x_in } else { 0.0 }
+    let offy_in = if s.metrics_valid { s.pr_y_in } else { 0.0 }
+    let prw_in = if s.metrics_valid && s.pr_w_in > 0.0 { s.pr_w_in } else { phys_w }
+    let prh_in = if s.metrics_valid && s.pr_h_in > 0.0 { s.pr_h_in } else { phys_h }
+    let unit = 100.0
+    let W = phys_w * unit
+    let H = phys_h * unit
+    let offx = offx_in * unit
+    let offy = offy_in * unit
+    let prw_u = prw_in * unit
+    let prh_u = prh_in * unit
+    let mt0 = std.num.clamp<f32>(num_or(s.m_top_s, 0.0), 0.0, 5.0) * unit
+    let mb0 = std.num.clamp<f32>(num_or(s.m_bot_s, 0.0), 0.0, 5.0) * unit
+    let ml = std.num.clamp<f32>(num_or(s.m_left_s, 0.0), 0.0, 5.0) * unit
+    let mr = std.num.clamp<f32>(num_or(s.m_right_s, 0.0), 0.0, 5.0) * unit
+    let voff = std.num.clamp<f32>(num_or(s.voff_s, 0.0), -1.0, 1.0) * unit
+    let mt = std.num.max<f32>(mt0 + voff, 0.0)
+    let mb = std.num.max<f32>(mb0 - voff, 0.0)
+    let avail_h = std.num.max<f32>(prh_u - mt - mb, 1.0)
+    let box_w = std.num.max<f32>(prw_u - ml - mr, 1.0)
+    let weights = section_weights(s.template)
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${show_f(phys_w)}in\" height=\"${show_f(phys_h)}in\" viewBox=\"0 0 ${show_f(W)} ${show_f(H)}\"><rect x=\"0\" y=\"0\" width=\"${show_f(W)}\" height=\"${show_f(H)}\" fill=\"#ffffff\"/>"
+    let cum = 0.0
+    for i in 0..3u64 {
+        let wt = weights[i]
+        if wt > 0.0 {
+            let y = offy + mt + avail_h * cum
+            let sh = avail_h * wt
+            let lines = section_wrapped(s, i)
+            if !lines.is_empty() {
+                let sec = section_svg(lines, s.border, num_or(s.padding_s, 0.10), num_or(s.border_s, 1.0), s.valigns[i], s.alignment, offx + ml, y, box_w, sh, s.pts[i], svg_family(s, i), svg_weight(s, i))
+                out.push(sec)
+            }
+            cum += wt
+        }
+    }
+    out.push("</svg>")
+    out
+}
+
+fn load_printers() -> Vec<str> needs { WinPrint } {
+    let cap = 65536u64
+    let buf = std.buf.filled<u8>(cap, 0u8)
+    let n = {
+        let out = std.buf.slice_u8_mut(mut buf, 0u64, cap)
+        WinPrint.list_printers(mut out)
+    }
+    let printers = Vec.new<str>()
+    if n > 0u64 {
+        let slice = std.buf.slice_u8(buf, 0u64, n)
+        let text = std.text.from_utf8_lossy(slice)
+        for line in text.lines() {
+            let t = line.trim()
+            if !t.is_empty() { printers.push(t.clone()) }
+        }
+    }
+    printers
+}
+
+fn label_job_spec(s: State) -> str {
+    let (w0, h0) = size_inches(s)
+    let weights = section_weights(s.template)
+    let pname = if s.printer_ix < s.printers.len() { s.printers[s.printer_ix] } else { "" }
+    let padding = std.num.clamp<f32>(num_or(s.padding_s, 0.10), 0.0, 0.5)
+    let border_pt = std.num.clamp<f32>(num_or(s.border_s, 1.0), 0.1, 12.0)
+    let m_top = std.num.clamp<f32>(num_or(s.m_top_s, 0.0), 0.0, 5.0)
+    let m_bot = std.num.clamp<f32>(num_or(s.m_bot_s, 0.0), 0.0, 5.0)
+    let m_left = std.num.clamp<f32>(num_or(s.m_left_s, 0.0), 0.0, 5.0)
+    let m_right = std.num.clamp<f32>(num_or(s.m_right_s, 0.0), 0.0, 5.0)
+    let voff = std.num.clamp<f32>(num_or(s.voff_s, 0.0), -1.0, 1.0)
+    let out = ""
+    out.push(pname.clone()); out.push("\n")
+    out.push(show_f(w0)); out.push("\n")
+    out.push(show_f(h0)); out.push("\n")
+    out.push("${s.orientation}"); out.push("\n")
+    out.push(show_f(weights[0])); out.push("\n")
+    out.push(show_f(weights[1])); out.push("\n")
+    out.push(show_f(weights[2])); out.push("\n")
+    out.push("${s.alignment}"); out.push("\n")
+    out.push(if s.border { "1" } else { "0" }); out.push("\n")
+    out.push(show_f(padding)); out.push("\n")
+    out.push(show_f(border_pt)); out.push("\n")
+    out.push(show_f(m_top)); out.push("\n")
+    out.push(show_f(m_bot)); out.push("\n")
+    out.push(show_f(m_left)); out.push("\n")
+    out.push(show_f(m_right)); out.push("\n")
+    out.push(show_f(voff)); out.push("\n")
+    out.push("${s.valigns[0]}"); out.push("\n")
+    out.push("${s.valigns[1]}"); out.push("\n")
+    out.push("${s.valigns[2]}"); out.push("\n")
+    out.push(font_name(s, 0u64)); out.push("\n")
+    out.push(font_name(s, 1u64)); out.push("\n")
+    out.push(font_name(s, 2u64)); out.push("\n")
+    out.push(show_f(s.pts[0])); out.push("\n")
+    out.push(show_f(s.pts[1])); out.push("\n")
+    out.push(show_f(s.pts[2])); out.push("\n")
+    out.push(if s.font_bold[0] { "1" } else { "0" }); out.push("\n")
+    out.push(if s.font_bold[1] { "1" } else { "0" }); out.push("\n")
+    out.push(if s.font_bold[2] { "1" } else { "0" }); out.push("\n")
+    for sec in 0..3u64 {
+        let lines = section_wrapped(s, sec)
+        out.push("${lines.len()}"); out.push("\n")
+        for j in 0..lines.len() {
+            out.push(lines[j].clone()); out.push("\n")
+        }
+    }
+    out
+}
+
+fn print_error_text(rc: i32) -> str {
+    match rc {
+        0i32 => "Job sent to the Windows print queue."
+        -1i32 => "Could not build the print job."
+        -3i32 => "Could not open the selected printer queue."
+        -4i32 => "The printer driver rejected its settings or label size."
+        -5i32 => "Could not create a print context."
+        -6i32 => "Page margins or offset leave no printable area."
+        -7i32 => "Could not start the print job."
+        -8i32 => "The print job could not be submitted. Check the printer and queue."
+        _ => "Printing failed. Check that the printer is connected and ready."
+    }
+}
+
+fn load_fonts() -> Vec<str> needs { WinPrint } {
+    let cap = 65536u64
+    let buf = std.buf.filled<u8>(cap, 0u8)
+    let n = {
+        let out = std.buf.slice_u8_mut(mut buf, 0u64, cap)
+        WinPrint.list_fonts(mut out)
+    }
+    let fonts = Vec.new<str>()
+    if n > 0u64 {
+        let text = std.text.from_utf8_lossy(std.buf.slice_u8(buf, 0u64, n))
+        for line in text.lines() {
+            let t = line.trim()
+            if !t.is_empty() { fonts.push(t.clone()) }
+        }
+    }
+    if fonts.is_empty() {
+        for name in FONT_FALLBACK { fonts.push(name.clone()) }
+    }
+    fonts
+}
+
+fn parse_driver_sizes(mut s: State, text: str) {
+    s.size_names.clear()
+    s.size_ws.clear()
+    s.size_hs.clear()
+    for line in text.lines() {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let parts = t.split("\t")
+        if parts.len() >= 3u64 {
+            let w = (std.num.parse_f64(parts[0].clone()) ?? 0.0).to_f32()
+            let h = (std.num.parse_f64(parts[1].clone()) ?? 0.0).to_f32()
+            if w > 0.1 && h > 0.1 {
+                s.size_ws.push(w)
+                s.size_hs.push(h)
+                s.size_names.push(parts[2].trim().clone())
+            }
+        }
+    }
+}
+
+fn load_sizes(mut s: State) needs { WinPrint } {
+    if s.printers.is_empty() || s.printer_ix >= s.printers.len() { return }
+    let name_bytes = std.bytes.of_str(s.printers[s.printer_ix].clone())
+    let cap = 65536u64
+    let buf = std.buf.filled<u8>(cap, 0u8)
+    let n = {
+        let out = std.buf.slice_u8_mut(mut buf, 0u64, cap)
+        WinPrint.list_papers(name_bytes.view_of(), mut out)
+    }
+    if n > 0u64 {
+        let text = std.text.from_utf8_lossy(std.buf.slice_u8(buf, 0u64, n))
+        parse_driver_sizes(mut s, text)
+        if s.size_names.len() > 0u64 {
+            let pick = 0u64
+            let found = false
+            for i in 0..s.size_names.len() {
+                if !found && std.f32.abs(s.size_ws[i] - 2.31) < 0.08 && std.f32.abs(s.size_hs[i] - 4.0) < 0.08 {
+                    if s.size_names[i].contains("Shipping") { pick = i; found = true }
+                }
+            }
+            if !found {
+                for i in 0..s.size_names.len() {
+                    if !found && std.f32.abs(s.size_ws[i] - 2.31) < 0.08 && std.f32.abs(s.size_hs[i] - 4.0) < 0.08 {
+                        pick = i
+                        found = true
+                    }
+                }
+            }
+            s.size_ix = pick
+        }
+    }
+}
+
+fn apply_fonts(mut sh: ui.Window, s: State) needs { ui.WindowHost } {
+    for sec in 0..3u64 {
+        let face = ui.FACE_USER + sec.to_u8()
+        let weight: u8 = if s.font_bold[sec] { 3u8 } else { 0u8 }
+        let _ = sh.font(face, font_name(s, sec), weight)
+    }
+}
+
+fn refresh_metrics(mut s: State) needs { WinPrint } {
+    if s.printers.is_empty() || s.printer_ix >= s.printers.len() {
+        s.metrics_valid = false
+        return
+    }
+    let (w0, h0) = size_inches(s)
+    let name = std.bytes.of_str(s.printers[s.printer_ix])
+    let buf = std.buf.filled<f64>(8u64, 0.0)
+    let rc = {
+        let out = std.buf.slice_mut<f64>(mut buf, 0u64, 8u64)
+        WinPrint.metrics(name.view_of(), w0.to_f64(), h0.to_f64(), s.orientation.to_i32(), mut out)
+    }
+    if rc == 0 {
+        let dx = buf.get(6u64)
+        let dy = buf.get(7u64)
+        if dx > 0.0 && dy > 0.0 {
+            s.phys_w_in = (buf.get(0u64) / dx).to_f32()
+            s.phys_h_in = (buf.get(1u64) / dy).to_f32()
+            s.pr_x_in = (buf.get(2u64) / dx).to_f32()
+            s.pr_y_in = (buf.get(3u64) / dy).to_f32()
+            s.pr_w_in = (buf.get(4u64) / dx).to_f32()
+            s.pr_h_in = (buf.get(5u64) / dy).to_f32()
+            s.metrics_valid = true
+            return
+        }
+    }
+    s.metrics_valid = false
+}
+
+fn desktop_main() -> u8 needs { ui.WindowHost, std.sys.Fs, WinPrint } {
+    let width = 1200.0
+    let height = 820.0
+    let sh = ui.Window.open(width, height, APP_TITLE, ui.tokens.Theme.Light, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let w = ui.Scene.new<Msg>(width, height)
+    let outline = ui.OutlineText { advance: 8.5 }
+    let state = initial_state()
+    let fonts = load_fonts()
+    if fonts.len() > 0u64 { state.font_list = fonts }
+    let fi = 0u64
+    let bi = 0u64
+    for i in 0..state.font_list.len() {
+        if state.font_list[i] == "Segoe UI" { fi = i }
+        if state.font_list[i] == "Segoe UI Semibold" { bi = i }
+    }
+    state.fonts = [fi, bi, fi]
+    state.printers = load_printers()
+    if state.printers.is_empty() {
+        state.status = "No Windows printers found. Install a printer queue first."
+    } else {
+        state.status = "Ready · choose a printer, edit text, and print live."
+        load_sizes(mut state)
+    }
+    apply_fonts(mut sh, state)
+    refresh_metrics(mut state)
+    let last_printer = state.printer_ix
+    let last_size = state.size_ix
+    let last_orient = state.orientation
+    let last_fonts = [font_name(state, 0u64), font_name(state, 1u64), font_name(state, 2u64)]
+    let last_bold = state.font_bold
+    let ev = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    w.invalidate()
+    let init = w.step_with(state, mut sh, outline, draw)
+    if !(init is ui.engine.FrameKind.Idle) {
+        let _ = sh.present(mut w, init, w.wants_frame())
+    }
+    let open = true
+    while open {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+        open = sh.poll_inputs_with(16u64, mut into, mut w, mut state, outline, draw, on)
+        if state.native_edit_pending < 3u64 {
+            let sec = state.native_edit_pending
+            state.native_edit_pending = 99u64
+            let title = "Edit ${SECTION_NAMES[sec]} text"
+            let initial = section_text(state, sec)
+            let title_bytes = std.bytes.of_str(title)
+            let initial_bytes = std.bytes.of_str(initial)
+            let cap = 65536u64
+            let buf = std.buf.filled<u8>(cap, 0u8)
+            let n = {
+                let out = std.buf.slice_u8_mut(mut buf, 0u64, cap)
+                WinPrint.edit_text(title_bytes.view_of(), initial_bytes.view_of(), mut out)
+            }
+            if n >= 0i32 {
+                let edited = std.text.from_utf8_lossy(std.buf.slice_u8(buf, 0u64, n.to_u64()))
+                let elen = edited.len()
+                set_section_text(mut state, sec, edited)
+                set_section_sel(mut state, sec, elen, elen)
+                state.focused_sec = 3u64
+                w.invalidate()
+            }
+        }
+        if state.printer_ix != last_printer {
+            load_sizes(mut state)
+            last_printer = state.printer_ix
+            last_size = state.size_ix
+            last_orient = state.orientation
+            refresh_metrics(mut state)
+            w.invalidate()
+        } else if state.size_ix != last_size || state.orientation != last_orient {
+            last_size = state.size_ix
+            last_orient = state.orientation
+            refresh_metrics(mut state)
+            w.invalidate()
+        }
+        let nf0 = font_name(state, 0u64)
+        let nf1 = font_name(state, 1u64)
+        let nf2 = font_name(state, 2u64)
+        if nf0 != last_fonts[0] || nf1 != last_fonts[1] || nf2 != last_fonts[2]
+            || state.font_bold[0] != last_bold[0] || state.font_bold[1] != last_bold[1] || state.font_bold[2] != last_bold[2] {
+            apply_fonts(mut sh, state)
+            last_fonts = [nf0, nf1, nf2]
+            last_bold = state.font_bold
+            w.invalidate()
+        }
+        if state.export_pending {
+            state.export_pending = false
+            let svg = label_svg(state)
+            let wrote = try {
+                std.sys.write_text("instant-label.svg", svg)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            state.status = if wrote { "Saved instant-label.svg in the current folder." } else { "Could not write instant-label.svg." }
+            w.invalidate()
+        }
+        if state.print_pending {
+            state.print_pending = false
+            let spec = label_job_spec(state)
+            let bytes = std.bytes.of_str(spec)
+            let rc = WinPrint.print_job(bytes.view_of())
+            state.printing = false
+            if rc == 0 && state.printer_ix < state.printers.len() {
+                state.status = "Job sent to ${state.printers[state.printer_ix]}."
+            } else {
+                state.status = print_error_text(rc)
+            }
+            w.invalidate()
+        }
+        if open {
+            let kind = w.step_with(state, mut sh, outline, draw)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut w, kind, w.wants_frame())
+            }
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, WinPrint } { desktop_main() }
+}

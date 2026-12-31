@@ -1,5 +1,5 @@
 param(
-    [string]$Out = "dist\InstantLabelPrinter.exe"
+    [string]$Out = "..\dist\InstantLabelPrinter.exe"
 )
 
 $ErrorActionPreference = "Stop"

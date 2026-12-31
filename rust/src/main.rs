@@ -11,7 +11,7 @@ const APP_NAME: &str = "Instant Label Printer";
 const APP_VERSION: &str = "2.2.1";
 const APP_AUTHOR: &str = "designlook";
 const APP_YEAR: &str = "2026";
-const GITHUB_URL: &str = "https://github.com/designlook/Instant-Label-Printer-Rust";
+const GITHUB_URL: &str = "https://github.com/designlook/Instant-Label-Printer-Rust-Blood";
 const DONATE_URL: &str = "https://buymeacoffee.com/3ubdnxapag";
 type H = *mut c_void;
 fn wide(s: &str) -> Vec<u16> {

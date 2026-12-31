@@ -705,7 +705,7 @@ unsafe fn ui_about(owner: H) {
     let github = child(
         h,
         "STATIC",
-        "GitHub: https://github.com/designlook/Instant-Label-Printer-Rust",
+        "GitHub: https://github.com/designlook/Instant-Label-Printer-Rust-Blood",
         0x00000100,
         301,
         instance,

@@ -1,26 +1,36 @@
 # Instant Label Printer
 
-A compact, portable Windows app written in Rust for printing labels on **DYMO LabelWriter printers** and **regular printers** (laser, inkjet, PDF, etc.).
+A compact, portable Windows app written in Rust for printing labels on **DYMO LabelWriter printers** and **regular printers** (laser, inkjet, PDF, etc.), plus a cross-platform **Blood** edition for macOS, Linux, Windows, and the web.
 
 **Zero bloat. No ads. No tracking. Does not require internet.**
 
-[GitHub](https://github.com/designlook/Instant-Label-Printer-Rust) · [Support on Buy Me a Coffee](https://buymeacoffee.com/3ubdnxapag)
+[GitHub](https://github.com/designlook/Instant-Label-Printer-Rust-Blood) · [Support on Buy Me a Coffee](https://buymeacoffee.com/3ubdnxapag)
 
-![Instant Label Printer main window](screenshots/main-window-v221.png)
+![Instant Label Printer main window](rust/screenshots/main-window-v221.png)
+
+## Editions
+
+| Edition | Executable / entry | Source |
+|---|---|---|
+| **Rust (Windows)** | `dist\InstantLabelPrinter.exe` | `rust/src/` |
+| **Blood (Windows)** | `dist\InstantLabelPrinter-Blood.exe` | `blood/app.blood`, `blood/frame.blood`, `blood/win_print.c` |
+| **Blood (Web)** | `blood\web\index.html` | `blood/web/` (built with `blood/web/surface.wasm`) |
+
+The Rust edition is the recommended production Windows app, including the DYMO driver printer/paper-size integration and native print path. The Blood edition is the cross-platform native-UI experiment; its Windows build includes a C Win32 printer bridge, printer selection, driver-provided label sizes, system-font selection, live preview, and native multiline text editing. See `blood/package.blood` for the Blood build manifest.
 
 ## Screenshots
 
 ### Three-section template with QR code, borders, and per-section fonts
 
-![Main window with three sections and QR code](screenshots/main-window-v221.png)
+![Main window with three sections and QR code](rust/screenshots/main-window-v221.png)
 
 ### Single-body template with date position
 
-![Single body template with date](screenshots/single-body-v221.png)
+![Single body template with date](rust/screenshots/single-body-v221.png)
 
 ### About dialog
 
-![About Instant Label Printer](screenshots/about-dialog-v221.png)
+![About Instant Label Printer](rust/screenshots/about-dialog-v221.png)
 
 Screenshots use demo text (`ACME SUPPLY CO.`, `123 Main Street`, `Springfield, IL 62704`).
 
@@ -73,7 +83,7 @@ Measured on the same Windows 11 Home x64 machine with DYMO Label Software v8.7.4
 
 | Application | Install footprint | Executable(s) | Working set | Private memory | Notes |
 |---|---|---:|---:|---:|---|
-| **Instant Label Printer (this app)** | 449.5 KB portable exe, no installer | `InstantLabelPrinter.exe` — 449.5 KB | **~17.7 MB** | **~3.2 MB** | 8 threads, 194 handles; no background service |
+| **Instant Label Printer (this app)** | 449.5 KB portable exe, no installer | `dist\InstantLabelPrinter.exe` — 449.5 KB | **~17.7 MB** | **~3.2 MB** | 8 threads, 194 handles; no background service |
 | DYMO QuickPrint (from DYMO Label v8.7.4) | Part of ~99.2 MB DYMO Label install | `DymoQuickPrint.exe` — 1.94 MB | ~55.3 MB | ~33.4 MB | 13 threads, 486 handles |
 | DYMO Label v8.7.4 (`DLS.exe`) | ~99.2 MB estimated (82.7 MB program folder) | `DLS.exe` — 136 KB launcher + libraries | ~136.5 MB | ~101.7 MB | 27 threads, 1,778 handles |
 | DYMO PnP Service (installed with DYMO software) | Included in DYMO install | `DymoPnpService.exe` — 27 KB | ~23.5 MB | ~21.5 MB | Always-on background Windows service |
@@ -107,7 +117,7 @@ Instant Label Printer is portable:
    - Or create a shortcut with **Target:** `...\InstantLabelPrinter.exe` and **Start in:** the containing folder.
 3. Run it from the shortcut. Settings are stored under `%LOCALAPPDATA%\DymoLabel` (kept for compatibility with earlier versions) and reused on the next launch.
 
-If Windows shows an unknown-publisher warning for a downloaded copy, use **More info** → **Run anyway** (the executable is built locally from the source in `src/`).
+If Windows shows an unknown-publisher warning for a downloaded copy, use **More info** → **Run anyway** (the executable is built locally from the source in `rust/src/`).
 
 ## Build from Source
 
@@ -119,7 +129,7 @@ Requirements:
 From the repository root:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+powershell -ExecutionPolicy Bypass -File .\rust\build.ps1
 ```
 
 This builds:
@@ -128,10 +138,17 @@ This builds:
 dist\InstantLabelPrinter.exe
 ```
 
-Or run `rustc` directly:
+Or run `rustc` directly from the repository root:
 
 ```powershell
-rustc --edition 2021 -C opt-level=z -C panic=abort -C target-feature=+crt-static -C strip=symbols -C link-arg=/MANIFEST:EMBED -C "link-arg=/MANIFESTINPUT:src\app.manifest" src/main.rs -o dist/InstantLabelPrinter.exe
+rustc --edition 2021 -C opt-level=z -C panic=abort -C target-feature=+crt-static -C strip=symbols -C link-arg=/MANIFEST:EMBED -C "link-arg=/MANIFESTINPUT:rust\src\app.manifest" rust\src\main.rs -o dist\InstantLabelPrinter.exe
+```
+
+Blood builds from the `blood/` directory using the Blood toolchain:
+
+```powershell
+cd blood
+blood build instantlabelprinter.main -o ..\dist\InstantLabelPrinter-Blood.exe
 ```
 
 The app uses `include!` to assemble the Rust source modules into one crate; no Cargo project or external crates are required.
@@ -140,27 +157,34 @@ The app uses `include!` to assemble the Rust source modules into one crate; no C
 
 ```text
 .
-├─ src/                         Rust source files
-│  ├─ main.rs                   Win32 window, message loop, app metadata
-│  ├─ app.manifest              Common Controls v6 theme manifest
-│  ├─ direct.rs                 Async background print job + DEVMODE handling
-│  ├─ extras.rs                 Printer detection, paper sizes, fonts, frequent sizes
-│  ├─ render.rs                 Rendering, text auto-fit, snapshot config
-│  ├─ sections.rs               Section controls and templates
-│  ├─ gallery.rs                Template thumbnails and commands
-│  ├─ ui.rs                     Layout, About dialog, settings button
-│  ├─ live.rs                   Live preview generation/refresh
-│  ├─ preview.rs                Enhanced-metafile preview window
-│  ├─ qr.rs                     QR code encoder
-│  ├─ qr_controls.rs            QR checkbox state
-│  ├─ margins.rs                Page margin and V offset controls
-│  ├─ date.rs                   Local date text and position
-│  ├─ section_fonts.rs          Per-section font persistence
-│  └─ ...
+├─ rust/
+│  ├─ src/                        Rust source files
+│  │  ├─ main.rs                  Win32 window, message loop, app metadata
+│  │  ├─ app.manifest             Common Controls v6 theme manifest
+│  │  ├─ direct.rs                Async background print job + DEVMODE handling
+│  │  ├─ extras.rs                Printer detection, paper sizes, fonts, frequent sizes
+│  │  ├─ render.rs                Rendering, text auto-fit, snapshot config
+│  │  ├─ sections.rs              Section controls and templates
+│  │  ├─ gallery.rs               Template thumbnails and commands
+│  │  ├─ ui.rs                    Layout, About dialog, settings button
+│  │  ├─ live.rs                  Live preview generation/refresh
+│  │  ├─ preview.rs               Enhanced-metafile preview window
+│  │  ├─ qr.rs                    QR code encoder
+│  │  ├─ qr_controls.rs           QR checkbox state
+│  │  ├─ margins.rs               Page margin and V offset controls
+│  │  ├─ date.rs                  Local date text and position
+│  │  └─ section_fonts.rs         Per-section font persistence
+│  ├─ screenshots/                Rust README screenshots
+│  └─ build.ps1                   Rust build script
+├─ blood/
+│  ├─ app.blood                   Blood UI, state, preview, print spec
+│  ├─ frame.blood                 Web/wasm frame entry points
+│  ├─ win_print.c                 Win32 printer/font/text-edit bridge
+│  ├─ package.blood, package.lock Blood package manifest and lockfile
+│  └─ web/                        Prebuilt Blood web bundle (index.html + surface.wasm)
 ├─ dist/
-│  └─ InstantLabelPrinter.exe   Prebuilt portable executable
-├─ screenshots/                 README screenshots (main, single-body, About)
-├─ build.ps1                    Build script
+│  ├─ InstantLabelPrinter.exe     Prebuilt Rust Windows executable
+│  └─ InstantLabelPrinter-Blood.exe Prebuilt Blood Windows executable
 ├─ README.md
 └─ .gitignore
 ```
@@ -203,7 +227,7 @@ All of the above are kept across restarts, including the Top/Body/Footer text in
 - **Text is too small or wraps:** Reduce the amount of text, reduce padding, change the template, or choose a larger section.
 - **Label dimensions look wrong:** Dimensions come from the selected printer driver. Compare the selected size against the loaded roll or paper.
 - **QR code will not fit:** Use a larger section, reduce padding, or shorten the QR text (maximum 213 bytes).
-- **Shortcut opens the wrong copy:** Point the shortcut at `dist\InstantLabelPrinter.exe` and set **Start in** to the folder containing it.
+- **Shortcut opens the wrong copy:** Point the shortcut at `dist\InstantLabelPrinter.exe` (Rust edition) or `dist\InstantLabelPrinter-Blood.exe` (Blood edition) and set **Start in** to the folder containing it.
 
 ## Support
 
@@ -211,5 +235,5 @@ If Instant Label Printer is useful to you, you can support development:
 
 **[Buy Me a Coffee](https://buymeacoffee.com/3ubdnxapag)**
 
-- GitHub: https://github.com/designlook/Instant-Label-Printer-Rust
+- GitHub: https://github.com/designlook/Instant-Label-Printer-Rust-Blood
 - Donation: https://buymeacoffee.com/3ubdnxapag
