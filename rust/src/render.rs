@@ -16,6 +16,7 @@ struct RenderConfig {
     date: Vec<u16>,
     margin: [f64; 4],
     v_offset: f64,
+    images: Vec<ImageSpec>,
     sec_font: [LogFont; 3],
     sec_pt: [i32; 3],
     font: LogFont,
@@ -70,6 +71,7 @@ unsafe fn capture_render_config(body: &[u16]) -> Result<RenderConfig, &'static s
         date,
         margin,
         v_offset,
+        images: image_specs(),
         sec_font: [SEC_FONT[0], SEC_FONT[1], SEC_FONT[2]],
         sec_pt: [SEC_PT[0], SEC_PT[1], SEC_PT[2]],
         font: FONT,
@@ -346,11 +348,13 @@ unsafe fn draw_label(
             let y2 = top_edge + ah * cuts[i + 1] / den;
             if let Some(qr) = &qrs[i] {
                 let total = qr.size as i32 + 8;
-                let side = aw.min(y2 - y1 - 2 * py);
-                let module = if side > 0 { side / total } else { 0 };
-                if module < 1 {
+                let avail = aw.min(y2 - y1 - 2 * py);
+                if avail < total {
                     return Err("QR code does not fit its section. Use a larger section, less padding, or a different split.");
                 }
+                let target = (fitted_pt[i] as f64 * 3.0 * dy as f64 / 720.0).round() as i32;
+                let side = avail.min(target);
+                let module = (side / total).max(1);
                 let drawn = module * total;
                 let y = match cfg.valign[i] {
                     0 => y1 + py,
@@ -530,6 +534,13 @@ unsafe fn draw_label(
             };
             if DrawTextW(dc, date.as_ptr(), date.len() as i32, &mut r, 0x20 | 0x800) <= 0 {
                 ok = false;
+            }
+        }
+        if printing && !cfg.images.is_empty() {
+            for img in cfg.images.iter() {
+                if !image_draw_print(dc, &img.path, img.x, img.y, img.w, width, height) {
+                    ok = false;
+                }
             }
         }
         if printing {

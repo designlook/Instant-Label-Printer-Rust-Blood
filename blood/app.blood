@@ -42,6 +42,9 @@ extern service WinPrint {
     fn qr_matrix(text: [u8], mut out: [u8]) -> i32 = "blood_win_qr_matrix"
     fn print_job(spec: [u8]) -> i32 = "blood_win_print_job"
     fn metrics(name: [u8], w: f64, h: f64, orient: i32, mut out: [f64]) -> i32 = "blood_win_printer_metrics"
+    fn pick_image(mut out: [u8]) -> i32 = "blood_win_pick_image"
+    fn image_info(path: [u8], mut out: [f64]) -> i32 = "blood_win_image_info"
+    fn image_rgba(path: [u8], mut out: [u8], w: u64, h: u64) -> i32 = "blood_win_image_rgba"
 }
 
 enum Msg {
@@ -78,6 +81,15 @@ enum Msg {
     AboutOpen
     AboutClose
     AboutLink(u64)
+    ImageAdd
+    ImageRemove
+    ImageSelect(u64)
+    ImageDragStart(u64)
+    ImageDragMove(u64, f32, f32)
+    ImageDragEnd(u64)
+    ImageResizeStart(u64)
+    ImageResizeMove(u64, f32)
+    ImageResizeEnd(u64)
     Print
     Export
     Reset
@@ -134,6 +146,18 @@ struct State {
     sel_caret: [u64; 3] = [0, 0, 0]
     status: str = ""
     export_pending: bool = false
+    img_paths: Vec<str> = []
+    img_xs: Vec<f32> = []
+    img_ys: Vec<f32> = []
+    img_ws: Vec<f32> = []
+    img_ratios: Vec<f32> = []
+    img_tex: Vec<ui.ImageId> = []
+    selected_img: u64 = 99
+    image_add_pending: bool = false
+    release_pending: Vec<ui.ImageId> = []
+    drag_start_x: f32 = 0.0
+    drag_start_y: f32 = 0.0
+    drag_start_w: f32 = 0.0
     phys_w_in: f32 = 0.0
     phys_h_in: f32 = 0.0
     pr_x_in: f32 = 0.0
@@ -156,6 +180,27 @@ pub fn initial_state() -> State {
 
 fn col(r: u8, g: u8, b: u8, a: f32) -> ui.Color {
     ui.Color.srgb(r, g, b, a)
+}
+
+fn preview_page_dims(s: State) -> (f32, f32) {
+    let (w0, h0) = size_inches(s)
+    let (fw, fh) = if s.orientation == 1u64 { (h0, w0) } else { (w0, h0) }
+    let phys_w = if s.metrics_valid && s.phys_w_in > 0.0 { s.phys_w_in } else { fw }
+    let phys_h = if s.metrics_valid && s.phys_h_in > 0.0 { s.phys_h_in } else { fh }
+    let sc = std.num.min<f32>(560.0 / phys_w, 390.0 / phys_h)
+    (phys_w * sc, phys_h * sc)
+}
+
+fn image_height_frac(s: State, idx: u64) -> f32 {
+    if idx >= s.img_ws.len() || idx >= s.img_ratios.len() { return 0.0 }
+    let (pw, ph) = preview_page_dims(s)
+    s.img_ws[idx] * s.img_ratios[idx] * (pw / std.num.max<f32>(ph, 1.0))
+}
+
+fn image_file_uri(path: str) -> str {
+    let out = "file:///"
+    out.push(path.replace("\\", "/").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;"))
+    out
 }
 
 fn size_inches(s: State) -> (f32, f32) {
@@ -325,10 +370,11 @@ fn preview_section(s: State, mut v: ui.View<Msg>, i: u64, avail_h: f32, sc: f32,
         let total = size + 8u64
         let inner_w = std.num.max<f32>(content_w - 2.0 * gap - 2.0 * pad, 1.0)
         let inner_h = std.num.max<f32>(avail_h * weights[i] - 2.0 * gap - 2.0 * pad, 1.0)
+        let avail = std.num.min<f32>(inner_w, inner_h)
+        if avail < total.to_f32() { return }
         let target = s.pts[i] * 3.0 * sc / 72.0
-        let side = std.num.min<f32>(std.num.min<f32>(inner_w, inner_h), target)
-        let module = (std.num.max<f32>(side, 0.0) / total.to_f32()).to_u64().to_f32()
-        if module < 1.0 { return }
+        let side = std.num.min<f32>(avail, target)
+        let module = std.num.max<f32>((std.num.max<f32>(side, 0.0) / total.to_f32()).to_u64().to_f32(), 1.0)
         let drawn = module * total.to_f32()
         v.col("sec_${i}", sec_box) { mut v =>
             let wrap_st = if s.border {
@@ -554,14 +600,65 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                         v.rect("mask_r", ui.Box { w: .Fill, h: .Fill, style: mask_st })
                                     })
                                 })
+                                for ii in 0..s.img_paths.len() {
+                                    let idx = ii
+                                    let iw = page_w * s.img_ws[idx]
+                                    let ih = iw * s.img_ratios[idx]
+                                    let ix = page_w * s.img_xs[idx]
+                                    let iy = page_h * s.img_ys[idx]
+                                    let hit_st = if s.selected_img == idx {
+                                        v.style(ui.Style { border_w: 1.5, border: .Some(accent) })
+                                    } else {
+                                        v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+                                    }
+                                    let pos_pad = ui.Insets { left: std.num.max<f32>(ix, 0.0), top: std.num.max<f32>(iy, 0.0), right: 0.0, bottom: 0.0 }
+                                    v.col("img_pos_${idx}", ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, pad: pos_pad, gap: 0.0 }, |mut v| {
+                                        v.col("img_hit_${idx}", ui.Box { w: .Fixed { pt: iw }, h: .Fixed { pt: ih }, style: hit_st, gap: 0.0 }, |mut v| {
+                                            v.image("img_${idx}", ui.Size { w: iw, h: ih }, s.img_tex[idx])
+                                        })
+                                        v.on_drag { ev =>
+                                            match ev.kind {
+                                                .Start => .Some(.ImageDragStart(idx))
+                                                .Move => .Some(.ImageDragMove(idx, ev.dx, ev.dy))
+                                                .End => .Some(.ImageDragEnd(idx))
+                                                .Cancel => .Some(.ImageDragEnd(idx))
+                                            }
+                                        }
+                                        v.on_click(.ImageSelect(idx))
+                                    })
+                                }
+                                if s.selected_img < s.img_paths.len() {
+                                    let sel = s.selected_img
+                                    let hw = page_w * s.img_ws[sel]
+                                    let hh = hw * s.img_ratios[sel]
+                                    let hx = std.num.max<f32>(page_w * s.img_xs[sel] + hw - 8.0, 0.0)
+                                    let hy = std.num.max<f32>(page_h * s.img_ys[sel] + hh - 8.0, 0.0)
+                                    let handle_st = v.style(ui.Style { bg: .Some(white), border_w: 2.0, border: .Some(accent), radius: 3.0, corners: .Rounded })
+                                    let hpad = ui.Insets { left: hx, top: hy, right: 0.0, bottom: 0.0 }
+                                    v.col("img_handle_pos", ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, pad: hpad, gap: 0.0 }, |mut v| {
+                                        v.col("img_handle", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: handle_st, gap: 0.0 }, |mut _v| {})
+                                        v.on_drag { ev =>
+                                            match ev.kind {
+                                                .Start => .Some(.ImageResizeStart(sel))
+                                                .Move => .Some(.ImageResizeMove(sel, ev.dx))
+                                                .End => .Some(.ImageResizeEnd(sel))
+                                                .Cancel => .Some(.ImageResizeEnd(sel))
+                                            }
+                                        }
+                                    })
+                                }
                             }
                         }
                         v.col("preview_actions", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
                             let can_print = !s.printers.is_empty()
+                            let has_img = !s.img_paths.is_empty()
+                            let can_img = std.os.target_os() != 3u8
                             v.row("action_buttons", ui.Box { h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
                                 ui.kit.button(mut v, "print", "Print label", ui.kit.ButtonStyle { kind: .Primary, size: .Md, disabled: !can_print || s.printing }, .Light, .Print)
                                 ui.kit.button(mut v, "export", "Export SVG", ui.kit.ButtonStyle { kind: if can_print { .Secondary } else { .Primary }, size: .Md }, .Light, .Export)
                                 ui.kit.button(mut v, "reset", "Reset", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, .Light, .Reset)
+                                ui.kit.button(mut v, "img_add", "Add image", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, disabled: !can_img }, .Light, .ImageAdd)
+                                ui.kit.button(mut v, "img_remove", "Remove image", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, disabled: !has_img || !can_img }, .Light, .ImageRemove)
                             })
                             if !s.status.is_empty() {
                                 v.text("status", s.status, small_st)
@@ -1149,6 +1246,33 @@ fn UI_SENTINEL_SETTINGS(mut v: ui.View<Msg>, s: State, card_st: ui.StyleId, head
     }
 }
 
+fn remove_image(mut s: State, idx: u64) {
+    if idx >= s.img_paths.len() { return }
+    s.release_pending.push(s.img_tex[idx])
+    let paths = Vec.new<str>()
+    let xs = Vec.new<f32>()
+    let ys = Vec.new<f32>()
+    let ws = Vec.new<f32>()
+    let ratios = Vec.new<f32>()
+    let texs = Vec.new<ui.ImageId>()
+    for i in 0..s.img_paths.len() {
+        if i != idx {
+            paths.push(s.img_paths[i].clone())
+            xs.push(s.img_xs[i])
+            ys.push(s.img_ys[i])
+            ws.push(s.img_ws[i])
+            ratios.push(s.img_ratios[i])
+            texs.push(s.img_tex[i])
+        }
+    }
+    s.img_paths = paths
+    s.img_xs = xs
+    s.img_ys = ys
+    s.img_ws = ws
+    s.img_ratios = ratios
+    s.img_tex = texs
+}
+
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .PickerOpen(kind, sec) => {
@@ -1353,6 +1477,65 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .AboutLink(which) => {
             if which < 2u64 { s.open_url_pending = which }
         }
+        .ImageAdd => {
+            s.image_add_pending = true
+            s.picker = 0u64
+            s.about_open = false
+            s.focused_sec = 3u64
+        }
+        .ImageRemove => {
+            if !s.img_paths.is_empty() {
+                let idx = if s.selected_img < s.img_paths.len() { s.selected_img } else { s.img_paths.len() - 1u64 }
+                remove_image(mut s, idx)
+                s.selected_img = 99u64
+            }
+        }
+        .ImageSelect(idx) => {
+            if idx < s.img_paths.len() { s.selected_img = idx }
+        }
+        .ImageDragStart(idx) => {
+            if idx < s.img_paths.len() {
+                s.selected_img = idx
+                s.drag_start_x = s.img_xs[idx]
+                s.drag_start_y = s.img_ys[idx]
+                s.drag_start_w = s.img_ws[idx]
+            }
+        }
+        .ImageDragMove(idx, dx, dy) => {
+            if idx < s.img_paths.len() {
+                let (pw, ph) = preview_page_dims(s)
+                let pw = std.num.max<f32>(pw, 1.0)
+                let ph = std.num.max<f32>(ph, 1.0)
+                let w = s.img_ws[idx]
+                let hf = w * s.img_ratios[idx] * (pw / ph)
+                let nx = s.drag_start_x + dx / pw
+                let ny = s.drag_start_y + dy / ph
+                s.img_xs[idx] = std.num.clamp<f32>(nx, 0.0, std.num.max<f32>(1.0 - w, 0.0))
+                s.img_ys[idx] = std.num.clamp<f32>(ny, 0.0, std.num.max<f32>(1.0 - hf, 0.0))
+            }
+        }
+        .ImageDragEnd(_idx) => ()
+        .ImageResizeStart(idx) => {
+            if idx < s.img_paths.len() {
+                s.selected_img = idx
+                s.drag_start_x = s.img_xs[idx]
+                s.drag_start_y = s.img_ys[idx]
+                s.drag_start_w = s.img_ws[idx]
+            }
+        }
+        .ImageResizeMove(idx, dx) => {
+            if idx < s.img_paths.len() {
+                let (pw, ph) = preview_page_dims(s)
+                let pw = std.num.max<f32>(pw, 1.0)
+                let ph = std.num.max<f32>(ph, 1.0)
+                let aspect = pw / ph
+                let hratio = std.num.max<f32>(s.img_ratios[idx] * aspect, 0.01)
+                let wanted = s.drag_start_w + dx / pw
+                let max_w = std.num.min<f32>(1.0 - s.img_xs[idx], (1.0 - s.img_ys[idx]) / hratio)
+                s.img_ws[idx] = std.num.clamp<f32>(wanted, 0.02, std.num.max<f32>(max_w, 0.02))
+            }
+        }
+        .ImageResizeEnd(_idx) => ()
         .Print => {
             if !s.printers.is_empty() && !s.printing {
                 if s.printer_ix < s.printers.len() {
@@ -1416,6 +1599,19 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             s.export_pending = false
             s.print_pending = false
             s.printing = false
+            let rel = s.img_tex.clone()
+            for i in 0..rel.len() { s.release_pending.push(rel[i]) }
+            s.img_paths = []
+            s.img_xs = []
+            s.img_ys = []
+            s.img_ws = []
+            s.img_ratios = []
+            s.img_tex = []
+            s.selected_img = 99u64
+            s.image_add_pending = false
+            s.drag_start_x = 0.0
+            s.drag_start_y = 0.0
+            s.drag_start_w = 0.0
         }
     }
     cmds
@@ -1568,6 +1764,13 @@ fn label_svg(s: State) -> str {
             cum += wt
         }
     }
+    for ii in 0..s.img_paths.len() {
+        let ix = W * s.img_xs[ii]
+        let iy = H * s.img_ys[ii]
+        let iw = W * s.img_ws[ii]
+        let ih = iw * s.img_ratios[ii]
+        out.push("<image x=\"${show_f(ix)}\" y=\"${show_f(iy)}\" width=\"${show_f(iw)}\" height=\"${show_f(ih)}\" preserveAspectRatio=\"none\" href=\"${image_file_uri(s.img_paths[ii])}\"/>")
+    }
     out.push("</g></svg>")
     out
 }
@@ -1660,6 +1863,13 @@ fn label_job_spec(s: State) -> str {
         } else {
             out.push("0"); out.push("\n")
         }
+    }
+    out.push("${s.img_paths.len()}"); out.push("\n")
+    for ii in 0..s.img_paths.len() {
+        out.push(s.img_paths[ii].clone()); out.push("\n")
+        out.push(show_f(s.img_xs[ii])); out.push("\n")
+        out.push(show_f(s.img_ys[ii])); out.push("\n")
+        out.push(show_f(s.img_ws[ii])); out.push("\n")
     }
     out
 }
@@ -1938,6 +2148,78 @@ fn desktop_main() -> u8 needs { ui.WindowHost, std.sys.Fs, WinPrint } {
             last_fonts = [nf0, nf1, nf2]
             last_bold = state.font_bold
             w.invalidate()
+        }
+        if state.image_add_pending && std.os.target_os() == 3u8 {
+            state.image_add_pending = false
+            state.status = "Image insertion is available in the desktop build."
+            w.invalidate()
+        } else if state.image_add_pending {
+            state.image_add_pending = false
+            let cap = 2048u64
+            let pbuf = std.buf.filled<u8>(cap, 0u8)
+            let n = {
+                let out = std.buf.slice_u8_mut(mut pbuf, 0u64, cap)
+                WinPrint.pick_image(mut out)
+            }
+            if n > 0i32 {
+                let path = std.text.from_utf8_lossy(std.buf.slice_u8(pbuf, 0u64, n.to_u64()))
+                let pb = std.bytes.of_str(path)
+                let dims = std.buf.filled<f64>(2u64, 0.0)
+                let rc = {
+                    let out = std.buf.slice_mut<f64>(mut dims, 0u64, 2u64)
+                    WinPrint.image_info(pb.view_of(), mut out)
+                }
+                if rc == 0i32 {
+                    let tw = dims.get(0u64).to_u64()
+                    let th = dims.get(1u64).to_u64()
+                    if tw > 0u64 && th > 0u64 {
+                        let bytes = tw * th * 4u64
+                        let rgba = std.buf.filled<u8>(bytes, 0u8)
+                        let drc = {
+                            let out = std.buf.slice_u8_mut(mut rgba, 0u64, bytes)
+                            WinPrint.image_rgba(pb.view_of(), mut out, tw, th)
+                        }
+                        if drc == 0i32 {
+                            let slice = std.buf.slice_u8(rgba, 0u64, bytes)
+                            let tex = sh.upload_image(slice, tw, th)
+                            if !ui.ImageId.is_none(tex) {
+                                let (pw0, ph0) = preview_page_dims(state)
+                                let pw = std.num.max<f32>(pw0, 1.0)
+                                let ph = std.num.max<f32>(ph0, 1.0)
+                                let ratio = th.to_f32() / tw.to_f32()
+                                let aspect = pw / ph
+                                let ww = 0.35f32
+                                let hf = ww * ratio * aspect
+                                if hf > 0.8 {
+                                    ww = std.num.clamp<f32>(0.8 / std.num.max<f32>(ratio * aspect, 0.01), 0.05, 1.0)
+                                    hf = ww * ratio * aspect
+                                }
+                                if hf > 0.95 {
+                                    ww = std.num.clamp<f32>(0.95 / std.num.max<f32>(ratio * aspect, 0.01), 0.05, 1.0)
+                                    hf = ww * ratio * aspect
+                                }
+                                let ix = std.num.clamp<f32>((1.0 - ww) * 0.5, 0.0, 1.0)
+                                let iy = std.num.clamp<f32>((1.0 - hf) * 0.5, 0.0, 1.0)
+                                state.img_paths.push(path.clone())
+                                state.img_xs.push(ix)
+                                state.img_ys.push(iy)
+                                state.img_ws.push(ww)
+                                state.img_ratios.push(ratio)
+                                state.img_tex.push(tex)
+                                state.selected_img = state.img_paths.len() - 1u64
+                            }
+                        }
+                    }
+                }
+            }
+            w.invalidate()
+        }
+        if state.release_pending.len() > 0u64 {
+            let rel = state.release_pending.clone()
+            state.release_pending.clear()
+            for i in 0..rel.len() {
+                sh.release_image(rel[i])
+            }
         }
         if state.export_pending {
             state.export_pending = false

@@ -4,12 +4,189 @@
 #include <windows.h>
 #include <winspool.h>
 #include <shellapi.h>
+#include <commdlg.h>
 #include <wctype.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+
+typedef struct { uint32_t version; void *callback; int32_t suppress_bg; int32_t suppress_codecs; } GpStartupInput;
+typedef struct { int x, y, w, h; } GpRectI;
+typedef struct { uint32_t width, height; int32_t stride; uint32_t format; void *scan0; uintptr_t reserved; } GpBitmapData;
+
+__declspec(dllimport) int32_t __stdcall GdiplusStartup(uintptr_t *token, const GpStartupInput *input, void *output);
+__declspec(dllimport) int32_t __stdcall GdipCreateBitmapFromFile(const wchar_t *path, void **bitmap);
+__declspec(dllimport) int32_t __stdcall GdipCreateBitmapFromScan0(int w, int h, int stride, uint32_t format, void *scan0, void **bitmap);
+__declspec(dllimport) int32_t __stdcall GdipGetImageWidth(void *image, uint32_t *w);
+__declspec(dllimport) int32_t __stdcall GdipGetImageHeight(void *image, uint32_t *h);
+__declspec(dllimport) int32_t __stdcall GdipGetImageGraphicsContext(void *image, void **graphics);
+__declspec(dllimport) int32_t __stdcall GdipSetInterpolationMode(void *graphics, int mode);
+__declspec(dllimport) int32_t __stdcall GdipDrawImageRectI(void *graphics, void *image, int x, int y, int w, int h);
+__declspec(dllimport) int32_t __stdcall GdipDeleteGraphics(void *graphics);
+__declspec(dllimport) int32_t __stdcall GdipBitmapLockBits(void *bitmap, const void *rect, uint32_t flags, uint32_t format, void *locked);
+__declspec(dllimport) int32_t __stdcall GdipBitmapUnlockBits(void *bitmap, void *locked);
+__declspec(dllimport) int32_t __stdcall GdipCreateHBITMAPFromBitmap(void *bitmap, HBITMAP *hbm, uint32_t background);
+__declspec(dllimport) int32_t __stdcall GdipDisposeImage(void *image);
+
+static size_t utf16_to_utf8(const wchar_t *w, char *out, size_t cap);
+static int to_wide(const char *s, wchar_t *out, int cap);
+
+static int gdip_ready = 0;
+static void ensure_gdip(void) {
+    if (gdip_ready) return;
+    GpStartupInput in;
+    in.version = 1u;
+    in.callback = NULL;
+    in.suppress_bg = 0;
+    in.suppress_codecs = 0;
+    uintptr_t token = 0;
+    if (GdiplusStartup(&token, &in, NULL) == 0) gdip_ready = 1;
+}
+
+static void *load_scaled_bitmap(const char *path, int max_side, uint32_t *out_w, uint32_t *out_h) {
+    ensure_gdip();
+    if (!gdip_ready || !path || !*path) return NULL;
+    wchar_t wp[2048];
+    if (!to_wide(path, wp, 2048)) return NULL;
+    void *src = NULL;
+    if (GdipCreateBitmapFromFile(wp, &src) != 0 || !src) return NULL;
+    uint32_t iw = 0, ih = 0;
+    GdipGetImageWidth(src, &iw);
+    GdipGetImageHeight(src, &ih);
+    if (iw == 0 || ih == 0) { GdipDisposeImage(src); return NULL; }
+    uint32_t tw = iw, th = ih;
+    if (max_side > 0) {
+        uint32_t longest = iw > ih ? iw : ih;
+        if (longest > (uint32_t)max_side) {
+            double s = (double)max_side / (double)longest;
+            tw = (uint32_t)llround((double)iw * s); if (tw == 0) tw = 1;
+            th = (uint32_t)llround((double)ih * s); if (th == 0) th = 1;
+        }
+    }
+    if (tw == iw && th == ih) {
+        if (out_w) *out_w = tw;
+        if (out_h) *out_h = th;
+        return src;
+    }
+    void *dst = NULL;
+    if (GdipCreateBitmapFromScan0((int)tw, (int)th, 0, 0x0026200Au, NULL, &dst) != 0 || !dst) {
+        GdipDisposeImage(src);
+        return NULL;
+    }
+    void *g = NULL;
+    if (GdipGetImageGraphicsContext(dst, &g) != 0 || !g) {
+        GdipDisposeImage(dst);
+        GdipDisposeImage(src);
+        return NULL;
+    }
+    GdipSetInterpolationMode(g, 7);
+    GdipDrawImageRectI(g, src, 0, 0, (int)tw, (int)th);
+    GdipDeleteGraphics(g);
+    GdipDisposeImage(src);
+    if (out_w) *out_w = tw;
+    if (out_h) *out_h = th;
+    return dst;
+}
+
+int32_t blood_win_pick_image(uint8_t *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    wchar_t file[1024];
+    file[0] = 0;
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = GetActiveWindow();
+    ofn.lpstrFilter = L"Images (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0All files (*.*)\0*.*\0\0";
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = 1024;
+    ofn.lpstrTitle = L"Choose image";
+    ofn.lpstrDefExt = L"png";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&ofn)) return 0;
+    char tmp[2048];
+    size_t n = utf16_to_utf8(file, tmp, sizeof(tmp));
+    if (n == 0 || n >= cap) return -1;
+    memcpy(out, tmp, n);
+    return (int32_t)n;
+}
+
+int32_t blood_win_image_info(const uint8_t *path, size_t len, double *out2) {
+    if (!path || len == 0 || len > 2047 || !out2) return -1;
+    char p[2048];
+    memcpy(p, path, len);
+    p[len] = 0;
+    uint32_t w = 0, h = 0;
+    void *img = load_scaled_bitmap(p, 512, &w, &h);
+    if (!img) return -1;
+    GdipDisposeImage(img);
+    out2[0] = (double)w;
+    out2[1] = (double)h;
+    return 0;
+}
+
+int32_t blood_win_image_rgba(const uint8_t *path, size_t len, uint8_t *out, size_t cap, uint64_t w, uint64_t h) {
+    if (!path || len == 0 || len > 2047 || !out || w == 0 || h == 0) return -1;
+    if (w > 2048 || h > 2048 || cap < (size_t)(w * h * 4u)) return -1;
+    char p[2048];
+    memcpy(p, path, len);
+    p[len] = 0;
+    uint32_t tw = 0, th = 0;
+    void *img = load_scaled_bitmap(p, 512, &tw, &th);
+    if (!img) return -1;
+    if ((uint64_t)tw != w || (uint64_t)th != h) { GdipDisposeImage(img); return -1; }
+    GpRectI r;
+    r.x = 0; r.y = 0; r.w = (int)tw; r.h = (int)th;
+    GpBitmapData bd;
+    memset(&bd, 0, sizeof(bd));
+    if (GdipBitmapLockBits(img, &r, 1u, 0x0026200Au, &bd) != 0) {
+        GdipDisposeImage(img);
+        return -1;
+    }
+    const uint8_t *src = (const uint8_t *)bd.scan0;
+    for (uint32_t y = 0; y < th; ++y) {
+        const uint8_t *s = src + (size_t)y * (size_t)bd.stride;
+        uint8_t *d = out + (size_t)y * (size_t)tw * 4u;
+        for (uint32_t x = 0; x < tw; ++x) {
+            d[x * 4u + 0u] = s[x * 4u + 2u];
+            d[x * 4u + 1u] = s[x * 4u + 1u];
+            d[x * 4u + 2u] = s[x * 4u + 0u];
+            d[x * 4u + 3u] = s[x * 4u + 3u];
+        }
+    }
+    GdipBitmapUnlockBits(img, &bd);
+    GdipDisposeImage(img);
+    return 0;
+}
+
+static int draw_image_file(HDC dc, const char *path, double x, double y, double w, int width, int height) {
+    uint32_t iw = 0, ih = 0;
+    void *img = load_scaled_bitmap(path, 0, &iw, &ih);
+    if (!img) return 0;
+    HBITMAP hbm = NULL;
+    if (GdipCreateHBITMAPFromBitmap(img, &hbm, 0xFFFFFFFFu) != 0 || !hbm) {
+        GdipDisposeImage(img);
+        return 0;
+    }
+    HDC mdc = CreateCompatibleDC(NULL);
+    if (!mdc) { DeleteObject(hbm); GdipDisposeImage(img); return 0; }
+    HGDIOBJ old = SelectObject(mdc, hbm);
+    int dw = (int)llround((double)width * w);
+    if (dw < 1) dw = 1;
+    int dh = (int)llround((double)dw * (double)ih / (double)iw);
+    if (dh < 1) dh = 1;
+    int px = (int)llround((double)width * x);
+    int py = (int)llround((double)height * y);
+    SetStretchBltMode(dc, 4);
+    int ok = StretchBlt(dc, px, py, dw, dh, mdc, 0, 0, (int)iw, (int)ih, SRCCOPY) != 0;
+    SelectObject(mdc, old);
+    DeleteDC(mdc);
+    DeleteObject(hbm);
+    GdipDisposeImage(img);
+    return ok;
+}
 
 static int wcs_icontains(const wchar_t *hay, const wchar_t *needle) {
     if (!hay || !needle || !*needle) return 0;
@@ -323,11 +500,13 @@ static int draw_section(HDC dc, char **lines, int line_count, int qr_size, char 
         int avail_h = sy1 - sy0 - 2 * pady0;
         if (avail_w <= 0 || avail_h <= 0) return 1;
         int total = qr_size + 8;
-        int side = avail_w < avail_h ? avail_w : avail_h;
+        int avail_side = avail_w < avail_h ? avail_w : avail_h;
+        if (avail_side < total) return 1;
+        int side = avail_side;
         int target = (int)llround(pt * 3.0 * dy / 72.0);
         if (target < side) side = target;
         int module = side / total;
-        if (module < 1) return 1;
+        if (module < 1) module = 1;
         int drawn = module * total;
         int content_w = drawn + 2 * padx0;
         int content_h = drawn + 2 * pady0;
@@ -1058,6 +1237,18 @@ int32_t blood_win_print_job(const uint8_t *spec, size_t len) {
             }
         }
     }
+    int nimg = parse_i(next_line(&p, &rem));
+    if (nimg < 0) nimg = 0;
+    if (nimg > 32) nimg = 32;
+    char *img_paths[32];
+    double img_x[32], img_y[32], img_w[32];
+    for (int i = 0; i < nimg; ++i) {
+        char *ip = next_line(&p, &rem);
+        img_paths[i] = ip ? ip : "";
+        img_x[i] = parse_d(next_line(&p, &rem));
+        img_y[i] = parse_d(next_line(&p, &rem));
+        img_w[i] = parse_d(next_line(&p, &rem));
+    }
     if (!printer_utf8 || !*printer_utf8 || w_in <= 0.1 || h_in <= 0.1) { free(copy); return -1; }
 
     HDC dc = NULL;
@@ -1110,6 +1301,11 @@ int32_t blood_win_print_job(const uint8_t *spec, size_t len) {
                           border_pt, valign[i], align, left_edge, y0, right_edge, y1, dx, dy)) {
             ok = 0;
             break;
+        }
+    }
+    for (int i = 0; ok && i < nimg; ++i) {
+        if (!draw_image_file(dc, img_paths[i], img_x[i], img_y[i], img_w[i], width, height)) {
+            ok = 0;
         }
     }
     int end_page = ok ? EndPage(dc) : 0;

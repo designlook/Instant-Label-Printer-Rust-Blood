@@ -26,14 +26,12 @@ unsafe fn gallery_draw(b:isize)->bool {
     if b==0 { return false; } let d=&*(b as *const GalleryDraw); if !(130..=138).contains(&d.id) { return false; }
     let i=(d.id-130) as i32; let r=&d.rect; let dc=d.dc; let selected=cb_sel(SPLIT_BOX)==i;
     let bg=CreateSolidBrush(if selected {col_accent_soft()} else {0x00FFFFFF});
-    FillRect(dc,r,bg); DeleteObject(bg);
-    if selected {
-        let pen=CreatePen(0,2,col_accent()); let oldp=SelectObject(dc,pen); let oldb=SelectObject(dc,GetStockObject(5));
-        Rectangle(dc,r.left+1,r.top+1,r.right-1,r.bottom-1);
-        SelectObject(dc,oldb); SelectObject(dc,oldp); DeleteObject(pen);
-    } else {
-        let br=CreateSolidBrush(col_tile_border()); FrameRect(dc,r,br); DeleteObject(br);
-    }
+    let oldb=SelectObject(dc,bg);
+    let pen=if selected {CreatePen(0,2,col_accent())} else {CreatePen(0,1,col_tile_border())};
+    let oldp=SelectObject(dc,pen);
+    RoundRect(dc,r.left+1,r.top+1,r.right-1,r.bottom-1,10,10);
+    SelectObject(dc,oldp); DeleteObject(pen);
+    SelectObject(dc,oldb); DeleteObject(bg);
     let mut dx=1i32; let mut dy=1i32; if let Some(pi)=selected_paper_index(cb_sel(SIZE_BOX)) { if let Some(p)=PAPERS.get(pi) { dx=p.dim.x.max(1); dy=p.dim.y.max(1); } }
     if cb_sel(ORIENT_BOX)==1 { std::mem::swap(&mut dx,&mut dy); }
     let mw=(r.right-r.left-12).max(2); let mh=(r.bottom-r.top-10).max(2); let h=mh.min(((mw as i64*dy as i64)/(dx as i64)).max(2) as i32); let w=((h as i64*dx as i64)/(dy as i64)).max(2).min(mw as i64) as i32;

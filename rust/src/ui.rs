@@ -1,8 +1,12 @@
 static mut UI_FONT: H = null_mut();
 static mut UI_SECTION_FONT: H = null_mut();
+static mut UI_ROW_FONT: H = null_mut();
 static mut UI_PRIMARY_FONT: H = null_mut();
 static mut UI_LINK_FONT: H = null_mut();
 static mut UI_HEADING_FONT: H = null_mut();
+static mut UI_CANVAS_BRUSH: H = null_mut();
+static mut UI_SETUP_HEADING: H = null_mut();
+static mut UI_TEMPLATE_LABEL: H = null_mut();
 static mut UI_TEXT_HEADING: H = null_mut();
 static mut UI_PREVIEW_HEADING: H = null_mut();
 static mut UI_SETTINGS: H = null_mut();
@@ -18,7 +22,7 @@ extern "system" {
 unsafe fn ui_font() -> H {
     if UI_FONT.is_null() {
         UI_FONT = CreateFontW(
-            -16,
+            -14,
             0,
             0,
             0,
@@ -43,7 +47,7 @@ unsafe fn ui_font() -> H {
 unsafe fn ui_link_font() -> H {
     if UI_LINK_FONT.is_null() {
         UI_LINK_FONT = CreateFontW(
-            -16,
+            -14,
             0,
             0,
             0,
@@ -67,8 +71,9 @@ unsafe fn ui_link_font() -> H {
 }
 unsafe fn ui_create(w: H, inst: H) {
     UI_MAIN = w;
+    UI_CANVAS_BRUSH = CreateSolidBrush(col_canvas());
     UI_HEADING_FONT = CreateFontW(
-        -19,
+        -22,
         0,
         0,
         0,
@@ -84,22 +89,6 @@ unsafe fn ui_create(w: H, inst: H) {
         wide("Segoe UI").as_ptr(),
     );
     UI_SECTION_FONT = CreateFontW(
-        -15,
-        0,
-        0,
-        0,
-        600,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        wide("Segoe UI").as_ptr(),
-    );
-    UI_PRIMARY_FONT = CreateFontW(
         -16,
         0,
         0,
@@ -115,27 +104,69 @@ unsafe fn ui_create(w: H, inst: H) {
         0,
         wide("Segoe UI").as_ptr(),
     );
+    UI_ROW_FONT = CreateFontW(
+        -14,
+        0,
+        0,
+        0,
+        600,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        wide("Segoe UI").as_ptr(),
+    );
+    UI_PRIMARY_FONT = CreateFontW(
+        -15,
+        0,
+        0,
+        0,
+        600,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        wide("Segoe UI").as_ptr(),
+    );
+    UI_SETUP_HEADING = child(w, "STATIC", "Label setup", 0, 0, inst);
+    UI_TEMPLATE_LABEL = child(w, "STATIC", "Template", 0, 0, inst);
     UI_TEXT_HEADING = child(w, "STATIC", "Label text", 0, 0, inst);
     UI_PREVIEW_HEADING = child(w, "STATIC", "Live preview", 0, 0, inst);
+    SetWindowTextW(HINT, wide("Instant Label Printer").as_ptr());
     let heading = if UI_HEADING_FONT.is_null() {
         ui_font()
     } else {
         UI_HEADING_FONT
     };
-    for h in [HINT, UI_TEXT_HEADING, UI_PREVIEW_HEADING, SPLIT_LABEL] {
-        SendMessageW(h, 0x30, heading as usize, 1);
-    }
+    SendMessageW(HINT, 0x30, heading as usize, 1);
     let section_font = if UI_SECTION_FONT.is_null() {
         ui_font()
     } else {
         UI_SECTION_FONT
     };
+    for h in [UI_SETUP_HEADING, UI_TEXT_HEADING, UI_PREVIEW_HEADING, SPLIT_LABEL] {
+        SendMessageW(h, 0x30, section_font as usize, 1);
+    }
+    let row_font = if UI_ROW_FONT.is_null() {
+        ui_font()
+    } else {
+        UI_ROW_FONT
+    };
     for h in [TOP_LABEL, BODY_LABEL, FOOT_LABEL] {
         if !h.is_null() {
-            SendMessageW(h, 0x30, section_font as usize, 1);
+            SendMessageW(h, 0x30, row_font as usize, 1);
         }
     }
     SetWindowTextW(SPLIT_LABEL, wide("Template and page").as_ptr());
+    SetWindowTextW(BORDER_BOX, wide("Border").as_ptr());
     SetWindowTextW(BUTTON, wide("Print label").as_ptr());
     UI_SETTINGS = child(
         w,
@@ -145,7 +176,7 @@ unsafe fn ui_create(w: H, inst: H) {
         121,
         inst,
     );
-    UI_ABOUT = child(w, "BUTTON", "ℹ", 0x00010000, 122, inst);
+    UI_ABOUT = child(w, "BUTTON", "About", 0x00010000, 122, inst);
     let order = [
         UI_SETTINGS,
         UI_ABOUT,
@@ -206,6 +237,7 @@ unsafe fn ui_create(w: H, inst: H) {
 fn tc(r: u8, g: u8, b: u8) -> u32 {
     r as u32 | ((g as u32) << 8) | ((b as u32) << 16)
 }
+fn col_ink() -> u32 { tc(24, 24, 27) }
 fn col_canvas() -> u32 { tc(244, 245, 247) }
 fn col_border() -> u32 { tc(220, 225, 232) }
 fn col_accent() -> u32 { tc(31, 111, 97) }
@@ -228,67 +260,97 @@ unsafe fn ui_layout(left: i32, width: i32, height: i32) {
     UI_LEFT = left;
     UI_WIDTH = width;
     UI_HEIGHT = height;
-    let cx = 36;
-    let cr = (left - 28).max(cx + 1);
-    let cw = (cr - cx).max(1);
+    let lx = 20;
+    let lr = (left - 14).max(lx + 320);
+    let cw = (lr - lx).max(320);
+    let rx = (left + 8).min(width - 280);
+    let rr = (width - 20).max(rx + 240);
+    let rw = (rr - rx).max(240);
 
-    MoveWindow(HINT, cx, 30, cw, 24, 1);
-    let field_x = cx + 104;
-    let field_w = (cw - 104).max(140);
-    MoveWindow(PRINTER_LABEL, cx, 59, 96, 22, 1);
-    let settings_w = 94;
-    let printer_w = (field_w - settings_w - 8).max(120);
-    MoveWindow(PRINTER_BOX, field_x, 56, printer_w, 200, 1);
-    MoveWindow(UI_SETTINGS, cr - settings_w, 56, settings_w, 30, 1);
-    MoveWindow(SIZE_LABEL, cx, 91, 96, 22, 1);
-    MoveWindow(SIZE_BOX, field_x, 88, field_w, 240, 1);
-    MoveWindow(ORIENT_LABEL, cx, 125, 96, 22, 1);
-    MoveWindow(ORIENT_BOX, field_x, 122, field_w, 180, 1);
-    MoveWindow(ALIGN_LABEL, cx, 159, 96, 22, 1);
-    MoveWindow(ALIGN_BOX, field_x, 156, field_w, 160, 1);
-    MoveWindow(DATE_LABEL, cx, 193, 96, 22, 1);
-    MoveWindow(DATE_BOX, field_x, 190, field_w, 170, 1);
+    MoveWindow(HINT, 28, 13, (width / 2).max(300), 36, 1);
+    MoveWindow(UI_ABOUT, (width - 92).max(28), 15, 72, 32, 1);
 
-    MoveWindow(SPLIT_LABEL, cx, 254, cw, 24, 1);
-    let tile_gap = 6;
-    let tile_w = ((cw - 4 * tile_gap) / 5).max(1);
+    let pad = 16;
+    let cx = lx + pad;
+    let cw_in = (cw - 2 * pad).max(200);
+    MoveWindow(UI_SETUP_HEADING, cx, 80, 200, 24, 1);
+
+    let gap = 14;
+    let col_w = ((cw_in - gap) / 2).max(100);
+    MoveWindow(UI_SETTINGS, cx + cw_in - 92, 77, 92, 28, 1);
+    MoveWindow(PRINTER_LABEL, cx, 116, col_w, 20, 1);
+    MoveWindow(PRINTER_BOX, cx, 134, col_w, 200, 1);
+    let sz_x = cx + col_w + gap;
+    MoveWindow(SIZE_LABEL, sz_x, 116, (col_w - 86).max(60), 20, 1);
+    MoveWindow(SORT_BUTTON, sz_x + col_w - 82, 112, 82, 25, 1);
+    MoveWindow(SIZE_BOX, sz_x, 136, col_w, 220, 1);
+
+    let gap3 = 12;
+    let col3 = ((cw_in - 2 * gap3) / 3).max(80);
+    let ox = cx;
+    let ax = cx + col3 + gap3;
+    let dx = cx + 2 * (col3 + gap3);
+    MoveWindow(ORIENT_LABEL, ox, 180, col3, 20, 1);
+    MoveWindow(ORIENT_BOX, ox, 198, col3, 180, 1);
+    MoveWindow(ALIGN_LABEL, ax, 180, col3, 20, 1);
+    MoveWindow(ALIGN_BOX, ax, 198, col3, 160, 1);
+    MoveWindow(DATE_LABEL, dx, 180, col3, 20, 1);
+    MoveWindow(DATE_BOX, dx, 198, col3, 170, 1);
+
+    MoveWindow(UI_TEMPLATE_LABEL, cx, 248, 160, 20, 1);
+    let tile_gap = 8;
+    let tile_w = ((cw_in - 4 * tile_gap) / 5).max(30);
+    let tile_h = 44;
     for i in 0..9 {
         MoveWindow(
             GAL[i],
             cx + (i % 5) as i32 * (tile_w + tile_gap),
-            286 + (i / 5) as i32 * 48,
+            272 + (i / 5) as i32 * (tile_h + 8),
             tile_w,
-            42,
+            tile_h,
             1,
         );
     }
 
-    MoveWindow(BORDER_BOX, cx, 386, 164, 26, 1);
-    MoveWindow(PAD_LABEL, cx + 176, 390, 82, 22, 1);
-    MoveWindow(PAD_EDIT, cx + 258, 384, 62, 28, 1);
-    MoveWindow(WIDTH_LABEL, cx + 334, 390, 84, 22, 1);
-    MoveWindow(WIDTH_EDIT, cx + 418, 384, 62, 28, 1);
+    let brx = rx + 16;
+    let brw = (rw - 32).max(200);
+    MoveWindow(SPLIT_LABEL, brx, 80, 220, 24, 1);
+    MoveWindow(BORDER_BOX, brx, 116, 96, 26, 1);
+    let pad_x = brx + 108;
+    MoveWindow(PAD_LABEL, pad_x, 118, 92, 20, 1);
+    MoveWindow(PAD_EDIT, pad_x + 94, 112, 72, 30, 1);
+    let wd_x = pad_x + 94 + 72 + 18;
+    MoveWindow(WIDTH_LABEL, wd_x, 118, 80, 20, 1);
+    MoveWindow(WIDTH_EDIT, wd_x + 82, 112, 68, 30, 1);
 
-    MoveWindow(MARGIN_LABEL, cx, 422, cw, 18, 1);
-    let m_label = 52;
-    let m_gap_l = 4;
-    let m_gap_c = 10;
-    let m_edit_w = ((cw - 5 * (m_label + m_gap_l + m_gap_c)) / 5).max(40);
-    let mcw = m_label + m_gap_l + m_edit_w + m_gap_c;
-    for i in 0..4 {
-        let x = cx + i as i32 * mcw;
-        MoveWindow(MARGIN_NAME[i], x, 446, m_label, 26, 1);
-        MoveWindow(MARGIN_EDIT[i], x + m_label + m_gap_l, 442, m_edit_w, 28, 1);
+    MoveWindow(MARGIN_LABEL, brx, 160, brw, 20, 1);
+    let m_gap = 6;
+    let m_col_w = ((brw - 4 * m_gap) / 5).max(60);
+    let m_names = [
+        MARGIN_NAME[0],
+        MARGIN_NAME[1],
+        MARGIN_NAME[2],
+        MARGIN_NAME[3],
+        V_OFFSET_LABEL,
+    ];
+    let m_edits = [
+        MARGIN_EDIT[0],
+        MARGIN_EDIT[1],
+        MARGIN_EDIT[2],
+        MARGIN_EDIT[3],
+        V_OFFSET_EDIT,
+    ];
+    for i in 0..5 {
+        let x = brx + i as i32 * (m_col_w + m_gap);
+        MoveWindow(m_names[i], x, 188, 48, 20, 1);
+        MoveWindow(m_edits[i], x + 50, 184, (m_col_w - 52).max(28), 30, 1);
     }
-    let vx = cx + 4 * mcw;
-    MoveWindow(V_OFFSET_LABEL, vx, 446, m_label, 26, 1);
-    MoveWindow(V_OFFSET_EDIT, vx + m_label + m_gap_l, 442, m_edit_w, 28, 1);
 
-    MoveWindow(UI_TEXT_HEADING, cx, 504, cw, 24, 1);
+    MoveWindow(UI_TEXT_HEADING, lx + 16, 414, 220, 24, 1);
     let uses = template_uses(cb_sel(SPLIT_BOX));
     let sec_gap = 10;
-    let sec_top = 536;
-    let sec_bottom = (height - 30).max(sec_top + 150);
+    let sec_top = 442;
+    let sec_bottom = (height - 34).max(sec_top + 150);
     let (ys, rh): ([i32; 3], i32) = match cb_sel(SPLIT_BOX) {
         5 => ([0, sec_top, 0], (sec_bottom - sec_top).max(90)),
         6..=8 => {
@@ -335,6 +397,9 @@ unsafe fn ui_layout(left: i32, width: i32, height: i32) {
             FOOT_EDIT,
         ),
     ];
+    let sx = lx + 16;
+    let sw = (cw - 32).max(200);
+    let sec_right = lx + cw - 16;
     for (i, (label, qr, vlab, vbox, sec, minus, plus, edit)) in rows.iter().enumerate() {
         let show = if uses[i] { 5 } else { 0 };
         for h in [*label, *qr, *vlab, *vbox, *sec, *minus, *plus, *edit] {
@@ -346,30 +411,32 @@ unsafe fn ui_layout(left: i32, width: i32, height: i32) {
             continue;
         }
         let y = ys[i];
-        MoveWindow(*label, cx, y + 1, 50, 24, 1);
-        MoveWindow(*qr, cx + 56, y - 2, 78, 26, 1);
-        MoveWindow(*vlab, cx + 142, y + 1, 46, 24, 1);
-        MoveWindow(*vbox, cx + 192, y - 2, 72, 130, 1);
-        let minus_x = cr - 60;
-        let plus_x = cr - 28;
-        let sec_x = cx + 272;
-        MoveWindow(*sec, sec_x, y - 2, (minus_x - 8 - sec_x).max(80), 28, 1);
-        MoveWindow(*minus, minus_x, y - 2, 28, 28, 1);
-        MoveWindow(*plus, plus_x, y - 2, 28, 28, 1);
-        MoveWindow(*edit, cx, y + 30, cw, (rh - 36).max(40), 1);
+        MoveWindow(*label, sx, y, 48, 26, 1);
+        MoveWindow(*qr, sx + 50, y - 1, 76, 28, 1);
+        MoveWindow(*vlab, sx + 130, y, 50, 26, 1);
+        MoveWindow(*vbox, sx + 184, y - 2, 66, 140, 1);
+        let btn_w = 27;
+        let plus_x = sec_right - btn_w;
+        let minus_x = plus_x - 6 - btn_w;
+        let sec_x = sx + 258;
+        MoveWindow(*sec, sec_x, y - 1, (minus_x - 8 - sec_x).max(80), 28, 1);
+        MoveWindow(*minus, minus_x, y - 1, btn_w, 28, 1);
+        MoveWindow(*plus, plus_x, y - 1, btn_w, 28, 1);
+        MoveWindow(*edit, sx, y + 31, sw, (rh - 36).max(36), 1);
     }
 
-    let pref_x = left + 24;
-    let pref_right = width - 32;
-    let pref_w = (pref_right - pref_x).max(120);
-    MoveWindow(UI_PREVIEW_HEADING, pref_x, 34, (pref_w - 48).max(80), 26, 1);
-    MoveWindow(UI_ABOUT, (width - 62).max(left + 24), 32, 30, 30, 1);
+    let px = rx + 16;
+    let pw = (rw - 32).max(120);
+    MoveWindow(UI_PREVIEW_HEADING, px, 268, 260, 26, 1);
+    MoveWindow(IMAGE_BUTTON, rr - 16 - 104, 266, 104, 26, 1);
+    MoveWindow(IMAGE_CLEAR, rr - 16 - 104 - 6 - 104, 266, 104, 26, 1);
+    let btn_y = (height - 18 - 48).max(296);
     if !LIVE_HWND.is_null() {
-        let live_y = 74;
-        let live_bottom = (height - 84).max(live_y + 80);
-        MoveWindow(LIVE_HWND, pref_x, live_y, pref_w, (live_bottom - live_y).max(60), 1);
+        let live_y = 308;
+        let live_bottom = (btn_y - 10).max(live_y + 80);
+        MoveWindow(LIVE_HWND, px, live_y, pw, (live_bottom - live_y).max(60), 1);
     }
-    MoveWindow(BUTTON, pref_x, (height - 70).max(0), 154, 38, 1);
+    MoveWindow(BUTTON, px, btn_y, 154, 38, 1);
 }
 unsafe fn ui_cleanup() {
     if !UI_FONT.is_null() {
@@ -378,11 +445,17 @@ unsafe fn ui_cleanup() {
     if !UI_SECTION_FONT.is_null() {
         DeleteObject(UI_SECTION_FONT);
     }
+    if !UI_ROW_FONT.is_null() {
+        DeleteObject(UI_ROW_FONT);
+    }
     if !UI_PRIMARY_FONT.is_null() {
         DeleteObject(UI_PRIMARY_FONT);
     }
     if !UI_HEADING_FONT.is_null() {
         DeleteObject(UI_HEADING_FONT);
+    }
+    if !UI_CANVAS_BRUSH.is_null() {
+        DeleteObject(UI_CANVAS_BRUSH);
     }
 }
 unsafe fn ui_paint(w: H) {
@@ -401,14 +474,17 @@ unsafe fn ui_paint(w: H) {
         let old_pen = SelectObject(dc, pen);
         let white = CreateSolidBrush(0x00FFFFFF);
         let old_brush = SelectObject(dc, white);
-        let mut card = |top: i32, bottom: i32| {
-            RoundRect(dc, 16, top, UI_LEFT - 8, bottom, 10, 10);
+        let lx = 20;
+        let lr = UI_LEFT - 14;
+        let rx = UI_LEFT + 8;
+        let rr = UI_WIDTH - 20;
+        let mut card = |left: i32, right: i32, top: i32, bottom: i32| {
+            RoundRect(dc, left, top, right, bottom, 12, 12);
         };
-        card(16, 232);
-        card(240, 482);
-        card(490, UI_HEIGHT - 16);
-        let pr = Rect { left: UI_LEFT + 8, top: 16, right: UI_WIDTH - 16, bottom: UI_HEIGHT - 16 };
-        RoundRect(dc, pr.left, pr.top, pr.right, pr.bottom, 10, 10);
+        card(lx, lr, 64, 384);
+        card(lx, lr, 396, UI_HEIGHT - 18);
+        card(rx, rr, 64, 240);
+        card(rx, rr, 252, UI_HEIGHT - 18);
         SelectObject(dc, old_brush);
         SelectObject(dc, old_pen);
         DeleteObject(white);
@@ -417,11 +493,12 @@ unsafe fn ui_paint(w: H) {
         SetBkMode(dc, 1);
         SetTextColor(dc, col_muted());
         let note = wide("Preview updates as you edit");
+        let btn_y = (UI_HEIGHT - 18 - 48).max(296);
         let mut nr = Rect {
-            left: UI_LEFT + 24 + 170,
-            top: UI_HEIGHT - 70 + 8,
+            left: rx + 16 + 170,
+            top: btn_y + 8,
             right: UI_WIDTH - 32,
-            bottom: UI_HEIGHT - 70 + 32,
+            bottom: btn_y + 32,
         };
         DrawTextW(dc, note.as_ptr(), (note.len() - 1) as i32, &mut nr, 0x04 | 0x20);
         SelectObject(dc, old_font);

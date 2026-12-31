@@ -2,16 +2,37 @@
 #[link(name="user32")] extern "system" { fn SetTimer(w:H,id:usize,ms:u32,cb:*const c_void)->usize; fn KillTimer(w:H,id:usize)->i32; fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32; }
 #[link(name="gdi32")] extern "system" { fn OffsetViewportOrgEx(dc:H,x:i32,y:i32,prev:*mut Point)->i32; fn IntersectClipRect(dc:H,left:i32,top:i32,right:i32,bottom:i32)->i32; }
 static mut LIVE_HWND:H=null_mut(); static mut LIVE_DC:H=null_mut(); static mut LIVE_SIZE:i32=-1; static mut LIVE_ORIENT:i32=-1; static mut LIVE_PRINTER:String=String::new(); static mut LIVE_ERROR:&str="Loading preview...";
+unsafe fn live_page_rect(w:H)->Rect {
+    let mut c=Rect {left:0,top:0,right:0,bottom:0}; GetClientRect(w,&mut c);
+    let aw=(c.right-c.left-32).max(1); let ah=(c.bottom-c.top-32).max(1);
+    let mut ww=aw; let mut hh=(ww as f64/PREVIEW_ASPECT).round() as i32;
+    if hh>ah {hh=ah; ww=(hh as f64*PREVIEW_ASPECT).round() as i32;}
+    let x=(c.right-ww)/2; let y=(c.bottom-hh)/2;
+    Rect {left:x,top:y,right:x+ww,bottom:y+hh}
+}
 unsafe extern "system" fn live_proc(w:H,m:u32,a:usize,b:isize)->isize {
     match m {
         0x000f => { let mut p:PaintInfo=zeroed(); let dc=BeginPaint(w,&mut p); if !dc.is_null() {
             let mut c=Rect {left:0,top:0,right:0,bottom:0}; GetClientRect(w,&mut c); let bg=CreateSolidBrush(col_live_bg()); FillRect(dc,&c,bg); DeleteObject(bg);
             if !PREVIEW_EMF.is_null() {
-                let aw=(c.right-c.left-32).max(1); let ah=(c.bottom-c.top-32).max(1); let mut ww=aw; let mut hh=(ww as f64/PREVIEW_ASPECT).round() as i32; if hh>ah {hh=ah; ww=(hh as f64*PREVIEW_ASPECT).round() as i32;} let x=(c.right-ww)/2; let y=(c.bottom-hh)/2; let r=Rect {left:x,top:y,right:x+ww,bottom:y+hh};
+                let r=live_page_rect(w);
                 let sh=CreateSolidBrush(col_shadow()); let sr=Rect {left:r.left+4,top:r.top+5,right:r.right+4,bottom:r.bottom+5}; FillRect(dc,&sr,sh); DeleteObject(sh);
-                FillRect(dc,&r,GetStockObject(0)); PlayEnhMetaFile(dc,PREVIEW_EMF,&r); let br=CreateSolidBrush(col_border()); FrameRect(dc,&r,br); DeleteObject(br);
+                FillRect(dc,&r,GetStockObject(0)); PlayEnhMetaFile(dc,PREVIEW_EMF,&r);
+                image_draw_live(dc,&r);
+                let br=CreateSolidBrush(col_border()); FrameRect(dc,&r,br); DeleteObject(br);
             } else { let mut r=Rect {left:16,top:20,right:(c.right-16).max(17),bottom:(c.bottom-20).max(21)}; let msg=wide(LIVE_ERROR); SetBkMode(dc,1); DrawTextW(dc,msg.as_ptr(),(msg.len()-1) as i32,&mut r,0x10|0x800|1); }
             EndPaint(w,&p); } 0 }
+        0x0201 => {
+            let x=(b & 0xffff) as i16 as i32;
+            let y=((b >> 16) & 0xffff) as i16 as i32;
+            if image_mouse_down(w,x,y) { 0 } else { DefWindowProcW(w,m,a,b) }
+        }
+        0x0200 => {
+            let x=(b & 0xffff) as i16 as i32;
+            let y=((b >> 16) & 0xffff) as i16 as i32;
+            if image_mouse_move(w,x,y) { 0 } else { DefWindowProcW(w,m,a,b) }
+        }
+        0x0202 => { image_mouse_up(w); 0 }
         _ => DefWindowProcW(w,m,a,b),
     }
 }

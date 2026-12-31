@@ -205,6 +205,7 @@ unsafe extern "system" fn window_proc(w: H, m: u32, a: usize, b: isize) -> isize
             gallery_create(w, inst);
             margin_create(w, inst);
             qr_create(w, inst);
+            image_create(w, inst);
             ui_create(w, inst);
             APP_READY = true;
             SetFocus(TOP_EDIT);
@@ -213,7 +214,7 @@ unsafe extern "system" fn window_proc(w: H, m: u32, a: usize, b: isize) -> isize
         5 => {
             let width = (b as u32 & 0xffff) as i32;
             let height = ((b as u32 >> 16) & 0xffff) as i32;
-            let left = (width * 53 / 100).max(600).min((width - 430).max(1));
+            let left = (width * 49 / 100).max(580).min((width - 500).max(1));
             ui_layout(left, width, height);
             InvalidateRect(w, std::ptr::null(), 1);
             0
@@ -245,17 +246,28 @@ unsafe extern "system" fn window_proc(w: H, m: u32, a: usize, b: isize) -> isize
         0x138 => {
             let dc = a as H;
             SetBkMode(dc, 1);
-            if b as H == MARGIN_LABEL {
-                SetTextColor(dc, col_muted());
+            let h = b as H;
+            if h == HINT {
+                SetTextColor(dc, col_ink());
+                if UI_CANVAS_BRUSH.is_null() {
+                    CreateSolidBrush(col_canvas()) as isize
+                } else {
+                    UI_CANVAS_BRUSH as isize
+                }
             } else {
-                SetTextColor(dc, 0);
+                if h == UI_SETUP_HEADING || h == SPLIT_LABEL || h == UI_TEXT_HEADING || h == UI_PREVIEW_HEADING || h == TOP_LABEL || h == BODY_LABEL || h == FOOT_LABEL {
+                    SetTextColor(dc, col_ink());
+                } else {
+                    SetTextColor(dc, col_muted());
+                }
+                GetStockObject(0) as isize
             }
-            GetSysColorBrush(5) as isize
         }
         0x111 => {
             extra_command(w, a);
             gallery_command(a);
             margin_command(a);
+            image_command(w, a);
             if a & 0xffff == 121 && (a >> 16) == 0 {
                 ui_printer_properties(w);
             }
@@ -336,6 +348,7 @@ unsafe fn print_label(owner: H) {
 fn main() {
     unsafe {
         let instance = GetModuleHandleW(null_mut());
+        image_gdiplus_init();
         let class = wide("MinimalDymoLabel");
         let wc = WndClass {
             style: 0,
@@ -402,4 +415,5 @@ include!("ui.rs");
 include!("gallery.rs");
 include!("margins.rs");
 include!("qr_controls.rs");
+include!("image.rs");
 

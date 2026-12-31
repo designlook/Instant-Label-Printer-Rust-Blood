@@ -22,7 +22,12 @@ extern "system" {
 static mut FONT: LogFont = LogFont { height:0,width:0,escapement:0,orientation:0,weight:400,italic:0,underline:0,strikeout:0,charset:1,out_precision:0,clip_precision:0,quality:0,pitch_family:0,face:[0;32] };
 static mut FONT_PT:i32 = 120;
 static mut ALIGNMENT:i32 = 1;
-static mut SIZE_LABEL:H = null_mut(); static mut SIZE_BOX:H = null_mut(); static mut ORIENT_LABEL:H = null_mut(); static mut ORIENT_BOX:H = null_mut(); static mut FONT_BUTTON:H = null_mut(); static mut ALIGN_LABEL:H = null_mut(); static mut ALIGN_BOX:H = null_mut();
+static mut SIZE_LABEL:H = null_mut(); static mut SIZE_BOX:H = null_mut(); static mut SORT_BUTTON:H = null_mut(); static mut ORIENT_LABEL:H = null_mut(); static mut ORIENT_BOX:H = null_mut(); static mut FONT_BUTTON:H = null_mut(); static mut ALIGN_LABEL:H = null_mut(); static mut ALIGN_BOX:H = null_mut();
+static mut LABEL_SORT:i32 = 0;
+fn label_sort_path()->Option<std::path::PathBuf> { settings_path().map(|p| p.with_file_name("label_sort.txt")) }
+unsafe fn load_label_sort() { if let Some(n)=label_sort_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| s.trim().parse::<i32>().ok()) { LABEL_SORT=if n==2 {2} else {0}; } }
+unsafe fn save_label_sort() { if let Some(p)=label_sort_path() { let _=p.parent().map(std::fs::create_dir_all); let _=std::fs::write(p,format!("{LABEL_SORT}\n")); } }
+unsafe fn update_sort_button() { if !SORT_BUTTON.is_null() { let n=if LABEL_SORT==2 {"Name"} else {"Size"}; SetWindowTextW(SORT_BUTTON,wide(&format!("⇅ {n}")).as_ptr()); } }
 static mut PRINTER_LABEL:H = null_mut(); static mut PRINTER_BOX:H = null_mut();
 static mut PRINTERS:Vec<String> = Vec::new();
 static mut PRINTER_NAME:String = String::new();
@@ -177,7 +182,16 @@ unsafe fn populate_sizes(selected_id:u16) {
     for i in 0..PAPERS.len() { let c=label_count(PAPERS[i].id); if c>=5 { favorites.push((i,c)); } }
     favorites.sort_by(|a,b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut order:Vec<usize>=favorites.iter().map(|e| e.0).collect();
-    for i in 0..PAPERS.len() { if !order.contains(&i) { order.push(i); } }
+    let mut rest:Vec<usize>=(0..PAPERS.len()).filter(|i| !order.contains(i)).collect();
+    match LABEL_SORT {
+        2 => rest.sort_by(|&a,&b| {
+            let na=String::from_utf16_lossy(&PAPERS[a].name).to_lowercase();
+            let nb=String::from_utf16_lossy(&PAPERS[b].name).to_lowercase();
+            na.cmp(&nb).then(PAPERS[a].id.cmp(&PAPERS[b].id))
+        }),
+        _ => rest.sort_by(|&a,&b| PAPERS[a].dim.x.cmp(&PAPERS[b].dim.x).then(PAPERS[a].dim.y.cmp(&PAPERS[b].dim.y)).then(PAPERS[a].id.cmp(&PAPERS[b].id))),
+    }
+    order.extend(rest);
     let fav_n=favorites.len();
     for (pos,&pi) in order.iter().enumerate() {
         let p=&PAPERS[pi];
@@ -200,12 +214,13 @@ unsafe fn record_label_print_id(id:u16) {
 }
 unsafe fn choose_font(owner:H) { FONT.height=-((FONT_PT*96+360)/720); FONT.width=0; let mut cf:ChooseFont=std::mem::zeroed(); cf.size=std::mem::size_of::<ChooseFont>() as u32; cf.owner=owner; cf.logfont=std::ptr::addr_of_mut!(FONT); cf.flags=1|0x40|0x10000|0x2000; cf.size_min=6; cf.size_max=120; if ChooseFontW(&mut cf)!=0 { FONT_PT=cf.point_size.clamp(60,1200); save_appearance(); } }
 unsafe fn create_extras(w:H, inst:H) {
-    load_appearance(); load_sec_fonts(); date_create(w,inst);
+    load_appearance(); load_label_sort(); load_sec_fonts(); date_create(w,inst);
     init_printer();
     PRINTER_LABEL=child(w,"STATIC","Printer",0,0,inst); PRINTER_BOX=child(w,"COMBOBOX","",0x00210003,107,inst);
     if PRINTERS.is_empty() { cb_add(PRINTER_BOX,"No printers found"); SendMessageW(PRINTER_BOX,0x14e,0,0); }
     else { for i in 0..PRINTERS.len() { cb_add(PRINTER_BOX,&PRINTERS[i]); } let idx=PRINTERS.iter().position(|p| p.eq_ignore_ascii_case(&PRINTER_NAME)).unwrap_or(0); SendMessageW(PRINTER_BOX,0x14e,idx,0); }
     SIZE_LABEL=child(w,"STATIC","Label size",0,0,inst); SIZE_BOX=child(w,"COMBOBOX","",0x00210003,104,inst);
+    SORT_BUTTON=child(w,"BUTTON","⇅ Size",0x00010000,108,inst); update_sort_button();
     ORIENT_LABEL=child(w,"STATIC","Orientation",0,0,inst); ORIENT_BOX=child(w,"COMBOBOX","",0x00210003,105,inst);
     ALIGN_LABEL=child(w,"STATIC","Alignment",0,0,inst); ALIGN_BOX=child(w,"COMBOBOX","",0x00210003,106,inst);
     cb_add(ORIENT_BOX,"Portrait"); cb_add(ORIENT_BOX,"Landscape"); cb_add(ALIGN_BOX,"Left"); cb_add(ALIGN_BOX,"Center"); cb_add(ALIGN_BOX,"Right"); SendMessageW(ALIGN_BOX,0x14e,ALIGNMENT as usize,0);
@@ -218,6 +233,13 @@ unsafe fn extra_command(w:H,a:usize) {
     if id==119 && code==1 { date_changed(); }
     if (116..=118).contains(&id) && code==0 { choose_sec_font(w,id-116); }
     if id==106 && code==1 { let n=cb_sel(ALIGN_BOX); if (0..=2).contains(&n) { ALIGNMENT=n; save_appearance(); } }
+    if id==108 && code==0 {
+        LABEL_SORT=if LABEL_SORT==2 {0} else {2};
+        save_label_sort();
+        update_sort_button();
+        let keep=selected_paper_index(cb_sel(SIZE_BOX)).and_then(|pi| PAPERS.get(pi)).map(|p| p.id).unwrap_or(0);
+        load_printer_papers(keep);
+    }
     if APP_READY && id==111 && code==0 { if layout_values().is_some() { save_layout(); } }
     if APP_READY && (id==112 || id==113) && code==0x300 { if layout_values().is_some() { save_layout(); } }
     if APP_READY && (201..=203).contains(&id) && code==0 { qr_save(); }

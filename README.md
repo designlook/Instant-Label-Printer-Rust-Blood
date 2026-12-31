@@ -16,7 +16,7 @@ A compact, portable Windows app written in Rust for printing labels on **DYMO La
 | **Blood (Windows)** | `dist\InstantLabelPrinter-Blood.exe` | `blood/app.blood`, `blood/frame.blood`, `blood/win_print.c` |
 | **Blood (Web)** | `blood\web\index.html` | `blood/web/` (built with `blood/web/surface.wasm`) |
 
-The Rust edition is the recommended production Windows app, including the DYMO driver printer/paper-size integration and native print path. The Blood edition is the cross-platform native-UI experiment; its Windows build includes a C Win32 printer bridge, printer selection, driver-provided label sizes, system-font selection, live preview, and native multiline text editing. See `blood/package.blood` for the Blood build manifest.
+The Rust edition is the recommended production Windows app, including the DYMO driver printer/paper-size integration and native print path. The Blood edition is the cross-platform native-UI experiment; its Windows build includes a C Win32 printer bridge, printer selection, driver-provided label sizes, system-font selection, live preview, image insertion, and native multiline text editing. See `blood/package.blood` for the Blood build manifest.
 
 ## Screenshots
 
@@ -48,7 +48,9 @@ Screenshots use demo text (`ACME SUPPLY CO.`, `123 Main Street`, `Springfield, I
 - **Auto-fit text** — if the selected font size is too large for a section, the text is rendered at the largest size (down to 6 pt) that fits all of the section's wrapped text.
 - **Sharp monochrome output** — text is rendered non-antialiased in pure black, print jobs request monochrome output (avoiding color/grayscale dithering), and paper/label dimensions come from the selected driver at its native DPI.
 - **Live preview** — approximate label rendering updates as settings and text change.
-- **QR codes** — tick **QR code** beside a section to print that section's text as a QR code instead of text. QR codes scale to the section and follow alignment. QR text is limited to 213 bytes.
+- **QR codes** — tick **QR code** beside a section to print that section's text as a QR code instead of text. QR size follows the section font size (clamped to the available section area) and follows alignment. QR text is limited to 213 bytes.
+- **Multiple images** — add PNG, JPG/JPEG, or GIF images to the label in both editions. Click an image to select it, drag it to move it anywhere on the label, and drag its corner handle to resize while keeping its aspect ratio. Images print on top of the label and are included in Blood's SVG export; **Remove image** deletes the selected image. Rust remembers inserted images and their positions across restarts.
+- **Label size sorting** — the Rust label-size list keeps frequently printed sizes at the top and sorts the rest by width, then height by default; the `⇅ Size` button cycles the remaining sizes between Size and Name ordering.
 - **Borders and padding** — optional border around each non-empty section, with padding in inches and border thickness in points.
 - **Page margins and date** — margins in inches from the printer's printable area edge; optional local date in a selectable position.
 - **Experimental V offset** — optional vertical offset in inches next to Page margins (negative moves up, positive moves down), persisted across restarts. It shifts the whole layout and preview. Note: the DYMO driver clips output above its printable origin, so negative offsets are cut off there; the preview reflects that clipping.
@@ -56,7 +58,7 @@ Screenshots use demo text (`ACME SUPPLY CO.`, `123 Main Street`, `Springfield, I
 - **Remembers your settings** — printer, label size, orientation, alignment, per-section fonts, vertical alignment, template, borders/padding, margins, date position, QR options, and the Top/Body/Footer text inputs persist across restarts. If the saved printer is unavailable, another printer is used and the saved preference is kept for when it returns.
 - **Ctrl+A select-all** — Ctrl+A selects all text inside the Top, Body, and Footer inputs (and the small numeric fields).
 - **Accurate preview margins** — the preview includes the printer driver's physical/unprintable margins, so it matches printed output more closely.
-- **About dialog** — the `ℹ` icon at the top-right of the window shows app/version/author/year plus clickable GitHub and donation links.
+- **About dialog** — the **About** button at the top-right of the window shows app/version/author/year plus clickable GitHub and donation links.
 - **Zero bloat / privacy** — no ads, no telemetry, no tracking, no background updater, and no internet access required by the app. External links only open in your browser when you click them.
 
 ## Compatibility
@@ -172,6 +174,7 @@ The app uses `include!` to assemble the Rust source modules into one crate; no C
 │  │  ├─ qr.rs                    QR code encoder
 │  │  ├─ qr_controls.rs           QR checkbox state
 │  │  ├─ margins.rs               Page margin and V offset controls
+│  │  ├─ image.rs                 Image picker, preview overlay, drag/resize, printing
 │  │  ├─ date.rs                  Local date text and position
 │  │  └─ section_fonts.rs         Per-section font persistence
 │  ├─ screenshots/                Rust README screenshots
@@ -209,6 +212,8 @@ Settings are stored per Windows user in:
 | `v_offset.txt` | Experimental vertical offset (inches) |
 | `date.txt` | Date position |
 | `qr-modes.txt` | QR enabled state for each section |
+| `image.txt` | Inserted image paths, positions, and sizes |
+| `label_sort.txt` | Label-size sort mode (Size or Name) |
 | `label_counts.txt` | Print count per size (drives frequent sizes) |
 | `vertical.txt` | Per-template vertical alignment (Top/Middle/Bottom) for each section |
 | `text_top.txt`, `text_body.txt`, `text_foot.txt` | Saved Top/Body/Footer text inputs |
