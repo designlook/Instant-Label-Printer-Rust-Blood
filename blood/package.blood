@@ -9,6 +9,7 @@ Package {
             c_sources: ["win_print.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE"]
             libs: ["winspool", "gdi32", "user32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }
 }

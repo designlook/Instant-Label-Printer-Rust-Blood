@@ -9,14 +9,18 @@ const SIZE_OPTIONS: [str; 5] = [
     "2.31 × 4.00 in  ·  30857 Badge",
     "8.50 × 11.00 in  ·  Letter page",
 ]
-const TEMPLATE_OPTIONS: [str; 5] = [
+const TEMPLATE_OPTIONS: [str; 9] = [
     "Thirds  ·  1/3 / 1/3 / 1/3",
     "Quarter / half / quarter",
+    "Fifths  ·  1/5 / 3/5 / 1/5",
     "Half / quarter / quarter",
+    "Quarter / quarter / half",
     "Single body  ·  full label",
     "Top / footer  ·  1/2 / 1/2",
+    "Top / footer  ·  1/3 / 2/3",
+    "Top / footer  ·  2/3 / 1/3",
 ]
-const TEMPLATE_CAPTIONS: [str; 5] = ["Thirds", "Quarter", "Half", "Body", "Top / footer"]
+const TEMPLATE_CAPTIONS: [str; 9] = ["Thirds", "1/4·1/2·1/4", "1/5·3/5·1/5", "1/2·1/4·1/4", "1/4·1/4·1/2", "Body", "Top/footer 1/2", "Top/footer 1/3", "Top/footer 2/3"]
 const SECTION_NAMES: [str; 3] = ["Top", "Body", "Footer"]
 const ALIGN_OPTIONS: [str; 3] = ["Left", "Center", "Right"]
 const VALIGN_OPTIONS: [str; 3] = ["Top", "Middle", "Bottom"]
@@ -110,7 +114,7 @@ struct State {
     click_run: u32 = 0
     sel_anchor: [u64; 3] = [0, 0, 0]
     sel_caret: [u64; 3] = [0, 0, 0]
-    status: str = "Ready · choose a printer, edit text, and print live."
+    status: str = ""
     export_pending: bool = false
     phys_w_in: f32 = 0.0
     phys_h_in: f32 = 0.0
@@ -175,9 +179,13 @@ fn num_or(s: str, fallback: f32) -> f32 {
 fn section_weights(template: u64) -> [f32; 3] {
     match template {
         1u64 => [0.25, 0.50, 0.25]
-        2u64 => [0.50, 0.25, 0.25]
-        3u64 => [0.0, 1.0, 0.0]
-        4u64 => [0.50, 0.0, 0.50]
+        2u64 => [0.20, 0.60, 0.20]
+        3u64 => [0.50, 0.25, 0.25]
+        4u64 => [0.25, 0.25, 0.50]
+        5u64 => [0.0, 1.0, 0.0]
+        6u64 => [0.50, 0.0, 0.50]
+        7u64 => [0.3333, 0.0, 0.6667]
+        8u64 => [0.6667, 0.0, 0.3333]
         _ => [0.3333, 0.3333, 0.3333]
     }
 }
@@ -382,7 +390,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let offy = if s.metrics_valid { s.pr_y_in } else { 0.0 }
     let prw = if s.metrics_valid && s.pr_w_in > 0.0 { s.pr_w_in } else { phys_w }
     let prh = if s.metrics_valid && s.pr_h_in > 0.0 { s.pr_h_in } else { phys_h }
-    let sc = std.num.min<f32>(455.0 / phys_w, 480.0 / phys_h)
+    let sc = std.num.min<f32>(560.0 / phys_w, 390.0 / phys_h)
     let page_w = phys_w * sc
     let page_h = phys_h * sc
     let pr_w_prev = prw * sc
@@ -409,68 +417,60 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.text("title", APP_TITLE, title_st)
                 })
                 v.space()
-                let ptxt = if s.printers.is_empty() {
-                    WEB_PRINTER_OPTIONS[0]
-                } else if s.printer_ix < s.printers.len() {
-                    s.printers[s.printer_ix].clone()
-                } else { "" }
-                v.col("printer_pick", ui.Box { w: .Fixed { pt: 250.0 }, h: .Hug, gap: 2.0 }, |mut v| {
-                    v.text("printer_lbl", "Printer", small_st)
-                    v.button_box("printer_btn", ptxt, .Fill, .Fixed { pt: 30.0 }, hbtn_st, .PickerOpen(1u64, 0u64))
-                })
-                v.col("size_pick", ui.Box { w: .Fixed { pt: 280.0 }, h: .Hug, gap: 2.0 }, |mut v| {
-                    v.text("size_lbl", "Label size", small_st)
-                    v.button_box("size_btn", size_label(s), .Fill, .Fixed { pt: 30.0 }, hbtn_st, .PickerOpen(2u64, 0u64))
-                })
             }
 
             v.row("body", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-                v.scroll("settings", ui.Box { w: .Fixed { pt: 508.0 }, h: .Fill, gap: 10.0 }) { mut v =>
-                    UI_SENTINEL_SETTINGS(mut v, s, card_st, head_st, label_st, small_st, field_spec)
+                v.col("settings", ui.Box { w: .Fixed { pt: 508.0 }, h: .Fill, gap: 10.0 }) { mut v =>
+                    UI_SENTINEL_SETTINGS(mut v, s, card_st, head_st, label_st, small_st, field_spec, hbtn_st)
                 }
-                v.col("preview_card", ui.Box { h: .Fill, gap: 10.0, style: card_st }) { mut v =>
-                    v.row("preview_head", ui.Box { h: .Hug, align: .Center }) { mut v =>
-                        v.text("preview_title", "Live preview", head_st)
-                        v.space()
-                        v.text("preview_size", size_label(s), small_st)
-                    }
-                    let stage_st = v.style(ui.Style { bg: .Some(col(238u8, 242u8, 246u8, 1.0)), radius: 10.0, corners: .Rounded })
-                    v.col("stage", ui.Box { h: .Fill, style: stage_st, justify: .Center, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
-                        let page_st = v.style(ui.Style {
-                            bg: .Some(white)
-                            radius: 2.0
-                            corners: .Sharp
-                            border_w: 1.0
-                            border: .Some(col(176u8, 184u8, 194u8, 1.0))
-                            shadow_blur: 16.0
-                            shadow_dy: 5.0
-                            shadow_alpha: 0.18
-                        })
-                        let page_box = ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, style: page_st }
-                        v.col("page", page_box) { mut v =>
-                            let inner_pad = ui.Insets {
-                                left: offx_prev + ml_prev
-                                top: offy_prev + mt_prev
-                                right: std.num.max<f32>(page_w - offx_prev - pr_w_prev, 0.0) + mr_prev
-                                bottom: std.num.max<f32>(page_h - offy_prev - pr_h_prev, 0.0) + mb_prev
-                            }
-                            let inner_box = ui.Box { h: .Fill, w: .Fill, pad: inner_pad, gap: 0.0 }
-                            v.col("print_area", inner_box) { mut v =>
-                                for i in 0..3u64 {
-                                    preview_section(s, mut v, i, content_h, sc)
+                v.col("right_col", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+                    page_settings_card(mut v, s, card_st, head_st, label_st, small_st, field_spec)
+                    v.col("preview_card", ui.Box { h: .Fill, gap: 10.0, style: card_st }) { mut v =>
+                        v.row("preview_head", ui.Box { h: .Hug, align: .Center }) { mut v =>
+                            v.text("preview_title", "Live preview", head_st)
+                            v.space()
+                            v.text("preview_size", size_label(s), small_st)
+                        }
+                        let stage_st = v.style(ui.Style { bg: .Some(col(238u8, 242u8, 246u8, 1.0)), radius: 10.0, corners: .Rounded })
+                        v.col("stage", ui.Box { h: .Fill, style: stage_st, justify: .Center, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+                            let page_st = v.style(ui.Style {
+                                bg: .Some(white)
+                                radius: 2.0
+                                corners: .Sharp
+                                border_w: 1.0
+                                border: .Some(col(176u8, 184u8, 194u8, 1.0))
+                                shadow_blur: 16.0
+                                shadow_dy: 5.0
+                                shadow_alpha: 0.18
+                            })
+                            let page_box = ui.Box { w: .Fixed { pt: page_w }, h: .Fixed { pt: page_h }, style: page_st }
+                            v.col("page", page_box) { mut v =>
+                                let inner_pad = ui.Insets {
+                                    left: offx_prev + ml_prev
+                                    top: offy_prev + mt_prev
+                                    right: std.num.max<f32>(page_w - offx_prev - pr_w_prev, 0.0) + mr_prev
+                                    bottom: std.num.max<f32>(page_h - offy_prev - pr_h_prev, 0.0) + mb_prev
+                                }
+                                let inner_box = ui.Box { h: .Fill, w: .Fill, pad: inner_pad, gap: 0.0 }
+                                v.col("print_area", inner_box) { mut v =>
+                                    for i in 0..3u64 {
+                                        preview_section(s, mut v, i, content_h, sc)
+                                    }
                                 }
                             }
                         }
-                    }
-                    v.col("preview_actions", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
-                        let can_print = !s.printers.is_empty()
-                        v.row("action_buttons", ui.Box { h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
-                            ui.kit.button(mut v, "print", "Print label", ui.kit.ButtonStyle { kind: .Primary, size: .Md, disabled: !can_print || s.printing }, .Light, .Print)
-                            ui.kit.button(mut v, "export", "Export SVG", ui.kit.ButtonStyle { kind: if can_print { .Secondary } else { .Primary }, size: .Md }, .Light, .Export)
-                            ui.kit.button(mut v, "reset", "Reset", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, .Light, .Reset)
+                        v.col("preview_actions", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+                            let can_print = !s.printers.is_empty()
+                            v.row("action_buttons", ui.Box { h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                                ui.kit.button(mut v, "print", "Print label", ui.kit.ButtonStyle { kind: .Primary, size: .Md, disabled: !can_print || s.printing }, .Light, .Print)
+                                ui.kit.button(mut v, "export", "Export SVG", ui.kit.ButtonStyle { kind: if can_print { .Secondary } else { .Primary }, size: .Md }, .Light, .Export)
+                                ui.kit.button(mut v, "reset", "Reset", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, .Light, .Reset)
+                            })
+                            if !s.status.is_empty() {
+                                v.text("status", s.status, small_st)
+                            }
                         })
-                        v.text("status", s.status, small_st)
-                    })
+                    }
                 }
             }
         })
@@ -616,20 +616,18 @@ fn mini_btn(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, width: f32
 
 fn template_tile(mut v: ui.View<Msg>, i: u64, active: bool) {
     let accent = col(220u8, 38u8, 38u8, 1.0)
-    let border = col(222u8, 226u8, 232u8, 1.0)
-    let muted = col(107u8, 114u8, 128u8, 1.0)
     let tile_st = v.style(ui.Style {
-        bg: .Some(if active { col(254u8, 240u8, 240u8, 1.0) } else { col(255u8, 255u8, 255u8, 1.0) })
-        border_w: if active { 1.5 } else { 1.0 }
-        border: .Some(if active { accent } else { border })
-        radius: 8.0
+        bg: .Some(if active { col(254u8, 240u8, 240u8, 1.0) } else { ui.Color.clear() })
+        border_w: if active { 1.5 } else { 0.0 }
+        border: .Some(accent)
+        radius: 6.0
         corners: .Rounded
         pad: ui.Insets { left: 4.0, top: 5.0, right: 4.0, bottom: 4.0 }
     })
     let page_st = v.style(ui.Style {
         bg: .Some(col(255u8, 255u8, 255u8, 1.0))
-        border_w: 1.0
-        border: .Some(col(96u8, 104u8, 116u8, 1.0))
+        border_w: if active { 1.5 } else { 1.0 }
+        border: .Some(if active { accent } else { col(96u8, 104u8, 116u8, 1.0) })
         radius: 2.0
         corners: .Rounded
         pad: ui.Insets.all(3.0)
@@ -639,12 +637,8 @@ fn template_tile(mut v: ui.View<Msg>, i: u64, active: bool) {
         radius: 2.0
         corners: .Rounded
     })
-    let cap_st = v.style(ui.Style {
-        color: .Some(if active { accent } else { muted })
-        font: ui.Font.aligned(10.5, ui.FACE_MEDIUM, ui.TextAlign.Center)
-    })
     let weights = section_weights(i)
-    v.col("tile_${i}", ui.Box { w: .Fixed { pt: 104.0 }, h: .Hug, style: tile_st, gap: 4.0, align: .Center }, |mut v| {
+    v.col("tile_${i}", ui.Box { w: .Fixed { pt: 84.0 }, h: .Fixed { pt: 44.0 }, style: tile_st, align: .Center, justify: .Center }, |mut v| {
         v.on_click(.TemplatePick(i))
         v.describe_radio(active)
         v.col("page_${i}", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 32.0 }, style: page_st, gap: 1.0 }, |mut v| {
@@ -656,7 +650,6 @@ fn template_tile(mut v: ui.View<Msg>, i: u64, active: bool) {
                 }
             }
         })
-        v.text_box("cap_${i}", TEMPLATE_CAPTIONS[i], .Fill, .Hug, cap_st)
     })
 }
 
@@ -902,57 +895,7 @@ fn section_group(mut v: ui.View<Msg>, s: State, sec: u64, label_st: ui.StyleId, 
     })
 }
 
-fn UI_SENTINEL_SETTINGS(mut v: ui.View<Msg>, s: State, card_st: ui.StyleId, head_st: ui.StyleId, label_st: ui.StyleId, small_st: ui.StyleId, field_spec: ui.FieldSpec) {
-    // Label setup card
-    v.col("setup_card", ui.Box { h: .Hug, gap: 10.0, style: card_st }) { mut v =>
-        card_header("Label setup", mut v, head_st, 0u64, s.collapsed[0])
-        if !s.collapsed[0] {
-            v.row("orientation_row", ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-                v.col("orientation_label", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 30.0 }, justify: .Center }, |mut v| {
-                    v.text("orientation_label_txt", "Orientation", label_st)
-                })
-                orient_btn(mut v, "orient_p", 0u64, s.orientation == 0u64, 28.0)
-                orient_btn(mut v, "orient_l", 1u64, s.orientation == 1u64, 28.0)
-            }
-            v.row("alignment_row", ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-                v.col("alignment_label", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 30.0 }, justify: .Center }, |mut v| {
-                    v.text("alignment_label_txt", "Alignment", label_st)
-                })
-                align_btn(mut v, "align_l", 0u64, s.alignment == 0u64, 28.0)
-                align_btn(mut v, "align_c", 1u64, s.alignment == 1u64, 28.0)
-                align_btn(mut v, "align_r", 2u64, s.alignment == 2u64, 28.0)
-            }
-            v.col("template_block", ui.Box { h: .Hug, gap: 4.0 }, |mut v| {
-                v.row("template_head", ui.Box { h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
-                    v.text("template_lbl", "Template", label_st)
-                    v.space()
-                    mini_btn(mut v, "ts_left", "<", .TemplateScroll(-1), 24.0)
-                    mini_btn(mut v, "ts_right", ">", .TemplateScroll(1), 24.0)
-                })
-                v.row("template_tiles", ui.Box { h: .Hug, gap: 6.0, align: .Center }, |mut v| {
-                    for j in 0..4u64 {
-                        let i = s.template_scroll + j
-                        if i < 5u64 {
-                            template_tile(mut v, i, s.template == i)
-                        }
-                    }
-                })
-                v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| -> ui.Reply<Msg> {
-                    match move ev.kind {
-                        .Wheel { dx, dy, .. } => {
-                            let sum = dx + dy
-                            if sum > 0.0 { .Send(.TemplateScroll(1)) }
-                            else if sum < 0.0 { .Send(.TemplateScroll(-1)) }
-                            else { .Pass }
-                        }
-                        _ => .Pass
-                    }
-                })
-            })
-        }
-    }
-
-    // Template and page card
+fn page_settings_card(mut v: ui.View<Msg>, s: State, card_st: ui.StyleId, head_st: ui.StyleId, label_st: ui.StyleId, small_st: ui.StyleId, field_spec: ui.FieldSpec) {
     v.col("page_card", ui.Box { h: .Hug, gap: 8.0, style: card_st }) { mut v =>
         card_header("Template and page", mut v, head_st, 1u64, s.collapsed[1])
         if !s.collapsed[1] {
@@ -994,6 +937,58 @@ fn UI_SENTINEL_SETTINGS(mut v: ui.View<Msg>, s: State, card_st: ui.StyleId, head
             }
         }
     }
+}
+
+fn UI_SENTINEL_SETTINGS(mut v: ui.View<Msg>, s: State, card_st: ui.StyleId, head_st: ui.StyleId, label_st: ui.StyleId, small_st: ui.StyleId, field_spec: ui.FieldSpec, hbtn_st: ui.StyleId) {
+    // Label setup card
+    v.col("setup_card", ui.Box { h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        card_header("Label setup", mut v, head_st, 0u64, s.collapsed[0])
+        if !s.collapsed[0] {
+            let ptxt = if s.printers.is_empty() {
+                WEB_PRINTER_OPTIONS[0]
+            } else if s.printer_ix < s.printers.len() {
+                s.printers[s.printer_ix].clone()
+            } else { "" }
+            v.row("device_row", ui.Box { h: .Hug, gap: 10.0, align: .End }, |mut v| {
+                v.col("printer_pick", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                    v.text("printer_lbl", "Printer", small_st)
+                    v.button_box("printer_btn", ptxt, .Fill, .Fixed { pt: 30.0 }, hbtn_st, .PickerOpen(1u64, 0u64))
+                })
+                v.col("size_pick", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                    v.text("size_lbl", "Label size", small_st)
+                    v.button_box("size_btn", size_label(s), .Fill, .Fixed { pt: 30.0 }, hbtn_st, .PickerOpen(2u64, 0u64))
+                })
+            })
+            v.row("orientation_row", ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("orientation_label", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 30.0 }, justify: .Center }, |mut v| {
+                    v.text("orientation_label_txt", "Orientation", label_st)
+                })
+                orient_btn(mut v, "orient_p", 0u64, s.orientation == 0u64, 28.0)
+                orient_btn(mut v, "orient_l", 1u64, s.orientation == 1u64, 28.0)
+            }
+            v.row("alignment_row", ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("alignment_label", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 30.0 }, justify: .Center }, |mut v| {
+                    v.text("alignment_label_txt", "Alignment", label_st)
+                })
+                align_btn(mut v, "align_l", 0u64, s.alignment == 0u64, 28.0)
+                align_btn(mut v, "align_c", 1u64, s.alignment == 1u64, 28.0)
+                align_btn(mut v, "align_r", 2u64, s.alignment == 2u64, 28.0)
+            }
+            v.col("template_block", ui.Box { h: .Hug, gap: 4.0 }, |mut v| {
+                v.text("template_lbl", "Template", label_st)
+                v.row("template_row_a", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    for i in 0..5u64 {
+                        template_tile(mut v, i, s.template == i)
+                    }
+                })
+                v.row("template_row_b", ui.Box { h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    for i in 5..9u64 {
+                        template_tile(mut v, i, s.template == i)
+                    }
+                })
+            })
+        }
+    }
 
     // Label text card
     v.col("text_card", ui.Box { h: .Hug, gap: 10.0, style: card_st }) { mut v =>
@@ -1019,7 +1014,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if i < s.printers.len() { s.printer_ix = i }
             s.picker = 0u64
             if !s.printers.is_empty() && s.printer_ix < s.printers.len() {
-                s.status = "Ready · printer set to ${s.printers[s.printer_ix]}."
+            s.status = ""
             }
         }
         .SizePick(i) => {
@@ -1027,15 +1022,17 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             s.picker = 0u64
         }
         .TemplatePick(i) => {
-            if i < 5u64 {
+            if i < 9u64 {
                 s.template = i
-                s.template_scroll = if i >= 4u64 { 1u64 } else { 0u64 }
+                if i < s.template_scroll { s.template_scroll = i }
+                else if i >= s.template_scroll + 4u64 { s.template_scroll = i - 3u64 }
+                if s.template_scroll > 5u64 { s.template_scroll = 5u64 }
             }
             s.picker = 0u64
         }
         .TemplateScroll(d) => {
             if d < 0i32 && s.template_scroll > 0u64 { s.template_scroll -= 1u64 }
-            else if d > 0i32 && s.template_scroll < 1u64 { s.template_scroll += 1u64 }
+            else if d > 0i32 && s.template_scroll < 5u64 { s.template_scroll += 1u64 }
         }
         .SectionToggle(i) => {
             if i < 3u64 { s.collapsed[i] = !s.collapsed[i] }
@@ -1246,7 +1243,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             s.last_click_time = 0u64
             s.sel_anchor = [0, 0, 0]
             s.sel_caret = [0, 0, 0]
-            s.status = "Reset to defaults."
+            s.status = ""
             s.export_pending = false
             s.print_pending = false
             s.printing = false
@@ -1575,7 +1572,7 @@ fn desktop_main() -> u8 needs { ui.WindowHost, std.sys.Fs, WinPrint } {
     if state.printers.is_empty() {
         state.status = "No Windows printers found. Install a printer queue first."
     } else {
-        state.status = "Ready · choose a printer, edit text, and print live."
+        state.status = ""
         load_sizes(mut state)
     }
     apply_fonts(mut sh, state)
