@@ -325,7 +325,8 @@ fn preview_section(s: State, mut v: ui.View<Msg>, i: u64, avail_h: f32, sc: f32,
         let total = size + 8u64
         let inner_w = std.num.max<f32>(content_w - 2.0 * gap - 2.0 * pad, 1.0)
         let inner_h = std.num.max<f32>(avail_h * weights[i] - 2.0 * gap - 2.0 * pad, 1.0)
-        let side = std.num.min<f32>(inner_w, inner_h)
+        let target = s.pts[i] * 3.0 * sc / 72.0
+        let side = std.num.min<f32>(std.num.min<f32>(inner_w, inner_h), target)
         let module = (std.num.max<f32>(side, 0.0) / total.to_f32()).to_u64().to_f32()
         if module < 1.0 { return }
         let drawn = module * total.to_f32()
@@ -1497,7 +1498,8 @@ fn qr_svg(s: State, i: u64, x: f32, y: f32, w: f32, h: f32) -> str {
     let pad = if s.border { std.num.clamp<f32>(num_or(s.padding_s, 0.10), 0.0, 0.5) * 100.0 + bw } else { 0.0 }
     let avail_w = std.num.max<f32>(sw - 2.0 * pad, 1.0)
     let avail_h = std.num.max<f32>(sh - 2.0 * pad, 1.0)
-    let side = std.num.min<f32>(avail_w, avail_h)
+    let target = s.pts[i] * 3.0 * (100.0 / 72.0)
+    let side = std.num.min<f32>(std.num.min<f32>(avail_w, avail_h), target)
     let module = std.num.max<f32>(side / total.to_f32(), 0.01)
     let drawn = module * total.to_f32()
     let content_w = drawn + 2.0 * pad

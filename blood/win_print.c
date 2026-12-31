@@ -324,6 +324,8 @@ static int draw_section(HDC dc, char **lines, int line_count, int qr_size, char 
         if (avail_w <= 0 || avail_h <= 0) return 1;
         int total = qr_size + 8;
         int side = avail_w < avail_h ? avail_w : avail_h;
+        int target = (int)llround(pt * 3.0 * dy / 72.0);
+        if (target < side) side = target;
         int module = side / total;
         if (module < 1) return 1;
         int drawn = module * total;
